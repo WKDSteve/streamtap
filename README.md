@@ -153,8 +153,9 @@ registration only when it points into the install folder. Details:
 
 ## Checks
 
-CI (`.github/workflows/ci.yml`, the author's self-hosted Windows runner, on
-pushes to `main` only) runs, and locally the same commands do:
+CI (`.github/workflows/ci.yml`, on GitHub's hosted runners, Windows and Linux side by
+side after the `plan` job of appkit ci-kit; the paths of every job in
+`.github/ci-plan.txt`) runs, and locally the same commands do:
 
 ```
 cd desktop
@@ -193,10 +194,9 @@ generated with ffmpeg, VP9 in fragmented MP4) with the track id the hook read;
 `drm-refused` plays the same fixture after setting MediaKeys of ClearKey and
 checks that the extension refuses it (red badge, the popup says DRM, the sink
 gets nothing of that tab).
-Branded Chrome refuses an unpacked extension and Playwright's Chromium does
-not start on the self-hosted runner, so CI runs that sheet in the one job on a
-hosted Linux VM (`extension-sheet`; `tools/check-workflows.py` allows exactly
-that job off the self-hosted runner).
+Branded Chrome refuses an unpacked extension, so CI runs that sheet in the job
+`extension-sheet` on Linux. The release and the rolling build stay on the
+author's self-hosted Windows runner (`tools/check-workflows.py` keeps CI off it).
 `open-folder` and `open-result` drive the real app window (appkit's
 `sheet-driver`): the capture's folder in Explorer, and its result in the
 machine's default player, whose window the sheet closes again.

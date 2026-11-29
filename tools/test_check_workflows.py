@@ -27,6 +27,9 @@ def real():
 # appkit does not have to touch the tests.
 PIN = re.search(rf"{KIT}/publish@([0-9a-f]{{40}})", real()["release.yml"]).group(1)
 
+# The triggers of ci.yml (`on:` up to the next key at column zero), read as well: what replaces them is the sabotage.
+CI_TRIGGERS = re.search(r"^on:\n.*?(?=^\S)", real()["ci.yml"], re.M | re.S).group(0)
+
 
 # The token of a publish job: it writes the release and attests its files (appkit's release-kit).
 PUBLISH_PERMISSIONS = (
@@ -130,28 +133,22 @@ class Rules(unittest.TestCase):
 
     def test_a_ci_job_on_the_self_hosted_runner_is_found(self):
         """Literally the self-hosted runner: a pull request would run its code on the author's machine."""
-        self.found(sabotaged("ci.yml", check.CI_RUNS_ON, "[self-hosted, windows]"), "keeps a pull request off")
+        self.found(sabotaged("ci.yml", "    runs-on: windows-2025", "    runs-on: [self-hosted, windows]"), "not a hosted image of a named version")
 
-    def test_a_ci_job_with_another_expression_is_found(self):
-        self.found(sabotaged("ci.yml", check.CI_RUNS_ON, "${{ github.event.inputs.runner }}"), "keeps a pull request off")
+    def test_a_ci_job_with_an_expression_is_found(self):
+        self.found(sabotaged("ci.yml", "    runs-on: windows-2025", "    runs-on: ${{ github.event.inputs.runner }}"), "not a hosted image of a named version")
 
-    def test_another_ci_job_on_a_hosted_vm_for_a_push_is_found(self):
-        """Only the jobs of HOSTED_CI_JOBS leave the expression, and only by their name."""
-        page = "  page:\n    runs-on: "
-        self.found(sabotaged("ci.yml", page + check.CI_RUNS_ON, page + "ubuntu-latest"), "keeps a pull request off")
-
-    def test_the_hosted_job_on_another_runner_is_found(self):
-        job = "  extension-sheet:\n    runs-on: "
-        self.found(sabotaged("ci.yml", job + "ubuntu-latest", job + "[self-hosted, windows]"), "not ubuntu-latest")
+    def test_a_ci_job_on_a_latest_image_is_found(self):
+        self.found(sabotaged("ci.yml", "    runs-on: ubuntu-24.04", "    runs-on: ubuntu-latest"), "not a hosted image of a named version")
 
     def test_a_secret_in_ci_is_found(self):
         self.found(sabotaged("ci.yml", "  CARGO_TERM_COLOR: always\n", "  CARGO_TERM_COLOR: always\n  X: ${{ secrets.X }}\n"), "reads a secret")
 
     def test_an_inline_pull_request_target_trigger_is_found(self):
-        self.found(sabotaged("ci.yml", "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n  pull_request:\n    branches: [main]\n", "on: [push, pull_request_target]\n"), "pull request")
+        self.found(sabotaged("ci.yml", CI_TRIGGERS, "on: [push, pull_request_target]\n"), "pull request")
 
     def test_a_scalar_pull_request_target_trigger_is_found(self):
-        self.found(sabotaged("ci.yml", "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n  pull_request:\n    branches: [main]\n", "on: pull_request_target\n"), "pull request")
+        self.found(sabotaged("ci.yml", CI_TRIGGERS, "on: pull_request_target\n"), "pull request")
 
     def test_a_comment_trigger_is_found(self):
         self.found(sabotaged("ci.yml", "  workflow_dispatch:\n", "  workflow_dispatch:\n  issue_comment:\n"), "outside event")
@@ -366,7 +363,7 @@ class Rules(unittest.TestCase):
         self.found(sabotaged("rolling.yml", "          expect: 1\n", "          expect: 1\n          draft: false\n"), "publishes a draft")
 
     def test_a_workflow_without_a_trigger_is_found(self):
-        self.found(sabotaged("ci.yml", "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n  pull_request:\n    branches: [main]\n", ""), "no trigger")
+        self.found(sabotaged("ci.yml", CI_TRIGGERS, ""), "no trigger")
 
     def test_a_publish_job_with_read_only_is_found(self):
         self.found(sabotaged("release.yml", "    permissions:\n      contents: write\n", "    permissions:\n      contents: read\n"), "needs contents: write")

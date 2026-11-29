@@ -1,25 +1,36 @@
 # CI of streamtap.
 #
-# One pipeline, two kinds of runner, chosen per job by the event:
-#
-# - push and workflow_dispatch: the self-hosted runner (the author's Windows machine), by choice; without a running
-#   runner a push stays "Queued".
-# - pull_request: windows-latest, a throwaway VM with a read-only token and no secrets. A pull request never runs on the
-#   self-hosted runner: it would run its own code on the author's machine. tools/check-workflows.py holds this.
+# Runs on GitHub-hosted runners for every event: the repository is public, and so is everything it fetches (appkit's
+# kit, Playwright and axe through tools/page-check, testing.nvim and lib.nvim for the sheets), so no job needs a
+# secret or the author's machine. Pushes to main and to branches ci/<name> start it, a run by hand, and pull requests
+# (a throwaway VM with a read-only token and no secrets; tools/check-workflows.py holds that ci.yml reads none). The
+# release and the rolling build stay on the self-hosted Windows runner.
 #
 # A fork can edit this file in its pull request. The repository therefore requires approval before a workflow of an
 # outside contributor runs; never approve a pull request that touches `.github/`.
 #
-# On the self-hosted runner the tools (rustup, cargo-audit, cargo-deny, node, python) are expected on the PATH and print
-# their versions. The pull request leg installs the same versions; the steps with an `if` do only that. The Rust
-# toolchain itself is the one desktop/rust-toolchain.toml names, so local builds and both legs use the same.
+# The jobs run side by side (plan ALL/ci-der-app-familie-vorlage-und-optimierung of the tasks-vault) after the job plan
+# (appkit ci-kit/plan): `testing ci reuse` of testing.nvim decides per job whether an earlier push run of this workflow
+# had it green for an ancestor with its paths unchanged since; such a job is skipped (shown as "reuse" in the summary
+# of plan, and as skipped in the run, never silently green). The paths of every job are named once, in
+# .github/ci-plan.txt, not as filters per job. A run by hand with `full` takes nothing over.
+#
+# The Rust toolchain is the one desktop/rust-toolchain.toml names (rustup installs it at the first cargo); the tools
+# (cargo-audit, cargo-deny, actionlint, Node, Python) come at fixed versions. A failed step stops its job
+# (tools/check-workflows.py: no always(), cancelled() or failure()).
 
 name: ci
 
 on:
   push:
-    branches: [main]
+    # A branch ci/<name> runs the same CI before its commits land on main; the rolling build reads only main.
+    branches: [main, "ci/**"]
   workflow_dispatch:
+    inputs:
+      full:
+        description: "run every job, take nothing over from earlier runs"
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
 
@@ -29,41 +40,160 @@ permissions:
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   # On main a run that started is finished, so that busy days still give green runs (and rolling builds); GitHub keeps
-  # one newer run waiting and drops the older waiting ones. Other refs still cancel the run they replace.
+  # one newer run waiting and drops the older waiting ones, and the newer run takes over what the finished ones had
+  # green (plan). Other refs cancel the run they replace; its jobs that were green before the cancel count too.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
 
-# The shell of each job: `shell: bash` resolves to the WSL launcher on the self-hosted machine, so Git Bash is named there
-# explicitly, in 8.3 form because the shell string is split at spaces; on windows-latest `bash` is Git Bash.
+# Git Bash on the Windows images, bash elsewhere; both with -e -o pipefail.
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  rust:
-    runs-on: ${{ github.event_name == 'pull_request' && 'windows-latest' || fromJSON('["self-hosted","windows"]') }}
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: ${{ github.event_name == 'pull_request' && 'bash' || 'C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -e -o pipefail {0}' }}
-        working-directory: desktop
+  # Which jobs this run needs (appkit ci-kit/plan): the paths of every job are in .github/ci-plan.txt. In doubt (API or
+  # git error, job never seen, `full`) a job runs: the plan never fails the run for a failed query.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read # the job results of earlier runs
+      contents: read # the commits they ran on
+    outputs:
+      results: ${{ steps.plan.outputs.results }}
+      parts: ${{ steps.plan.outputs.parts }}
     steps:
-      # Actions are pinned by commit; the comment names the tag.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
         with:
           persist-credentials: false
-      # Installs the toolchain of rust-toolchain.toml when it is missing, then names it.
-      - if: ${{ github.event_name == 'pull_request' }}
-        uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+      - id: plan
+        uses: WKDSteve/appkit/ci-kit/plan@552ff9b50a45b80f3428eb0efb836ae7a3546a59 # v0.88.0
         with:
-          tool: cargo-audit@0.22.2,cargo-deny@0.20.2
-      - if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+          full: ${{ inputs.full }}
+          token: ${{ github.token }}
+
+  # The quick checks, before any build: the shape of this workflow, the tools testing themselves, control characters,
+  # the copy of the release kit, process starts, colours, sizes, the rules of the workflows, formatting and the supply
+  # chain.
+  hygiene:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.results).hygiene != 'reuse' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
+        with:
+          persist-credentials: false
+      # The shape of this workflow (appkit ci-kit/check, from the pinned kit): every action on a commit, the kit on one,
+      # plan first and read by every job, every job of .github/ci-plan.txt present.
+      - uses: WKDSteve/appkit/ci-kit/check@552ff9b50a45b80f3428eb0efb836ae7a3546a59 # v0.88.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: 3.14.6
+      - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
+        with:
+          tool: cargo-audit@0.22.2,cargo-deny@0.20.2,actionlint@1.7.12
+      - run: python -m unittest discover tools
+      - run: python tools/check-control-chars.py
+      # scripts/uninstall-entry.ps1 is the file of appkit's release kit at the commit the workflows pin it to. Copy of
+      # appkit's tool.
+      - run: python tools/check-release-kit-copy.py
+      # No process is started by hand outside the files of tools/process-starts.allow (docs/PROCESSES.md). Copy of
+      # appkit's tool.
+      - run: python tools/check-process-starts.py
+      # Every colour of the app's UI comes from palette.css (generated from the icon by the app icons tool of the
+      # tasks vault); a hex colour or a colour function in any other stylesheet is refused. Copy of appkit's tool.
+      - run: python tools/check-color-literals.py --root desktop/crates/streamtap-app/ui --tokens desktop/crates/streamtap-app/ui/palette.css
+      # What the two UIs ship (the extension without its tests, the app's page) stays within the budgets of
+      # tools/check-size.py: plain files without a bundler grow by every line, so a growth past the margin is decided
+      # on purpose.
+      - run: python tools/check-size.py
+      # The rules of the workflows (release.yml, rolling.yml, this one): actions pinned by commit, appkit on one commit,
+      # the runners, no secret in ci.yml, a release stays a draft; --online asks each action's repository whether its
+      # tag still names the pinned commit. Its own step with its own limit: a stalled connection to github.com must not
+      # eat the time of the steps below.
+      - name: Workflow rules
+        timeout-minutes: 3
+        run: python tools/check-workflows.py --online
+      # Syntax and expressions of the workflows, which the rules above do not read.
+      - run: actionlint
+      - run: cargo fmt --all --check
+        working-directory: desktop
+      # The supply chain: known advisories, licenses, sources.
+      - run: cargo audit --deny warnings
+        working-directory: desktop
+      - run: cargo deny check
+        working-directory: desktop
+
+  # The install, uninstall and release scripts against stand-in programs, and PSScriptAnalyzer on them: Windows, the
+  # registry root a throw-away HKCU key the test removes; nothing is built.
+  scripts:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.results).scripts != 'reuse' }}
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
+        with:
+          persist-credentials: false
+      # scripts/install.ps1, build-install.ps1 and uninstall.ps1 against stand-in programs: install folder, Start menu
+      # folder and data folders in a temp folder of the test, the registry root a throw-away HKCU key it removes.
+      - name: Install and uninstall scripts
+        run: pwsh -NoProfile -File scripts/test-install.ps1
+      # scripts/package-release.ps1 against stand-in programs (nothing is built): the zip's contents, checksums,
+      # reproducibility, the refusals, then the unpacked zip's install.ps1 into temp places and the uninstall. The
+      # release and rolling workflows run it again on the zip they are about to publish.
+      - name: Release packaging
+        run: pwsh -NoProfile -File scripts/test-release.ps1
+      - name: PSScriptAnalyzer on the scripts
+        run: |
+          # The gallery is down now and then: a download is tried a few times.
+          $pinned = Get-Module PSScriptAnalyzer -ListAvailable | Where-Object Version -EQ '1.24.0'
+          for ($try = 1; -not $pinned -and $try -le 3; $try++) {
+              try {
+                  Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force -ErrorAction Stop
+                  $pinned = $true
+              }
+              catch {
+                  if ($try -eq 3) { throw }
+                  Start-Sleep -Seconds (20 * $try)
+              }
+          }
+          # Import by version too: autoloading would take the newest copy, not the pinned one.
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.24.0
+          (Get-Module PSScriptAnalyzer).Version
+          $found = @(Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error, Warning)
+          $found | Format-Table -AutoSize | Out-String | Write-Output
+          if ($found) { exit 1 }
+
+  rust:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.results).rust != 'reuse' }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 26.2.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+      # Installs the toolchain of rust-toolchain.toml when it is missing, then names it.
       - run: rustup show active-toolchain || rustup toolchain install
-      - run: rustc --version && cargo --version && cargo audit --version && cargo deny --version
+      - run: rustc --version && cargo --version && node --version
       # The workspace includes the Tauri app: it builds on a plain Windows runner (WebView2 is only needed to run it).
-      - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       # The drivers against the real sink of that build, with a small fragmented fixture.
@@ -80,25 +210,25 @@ jobs:
       - name: The app removes its own install
         shell: pwsh
         run: pwsh -NoProfile -File ../scripts/test-release.ps1 -AppExe target/debug/streamtap-app.exe
-      # The supply chain: known advisories, licenses, sources.
-      - run: cargo audit --deny warnings
-      - run: cargo deny check
 
   extension:
-    runs-on: ${{ github.event_name == 'pull_request' && 'windows-latest' || fromJSON('["self-hosted","windows"]') }}
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.results).extension != 'reuse' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
-    defaults:
-      run:
-        shell: ${{ github.event_name == 'pull_request' && 'bash' || 'C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -e -o pipefail {0}' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
         with:
           persist-credentials: false
-      - if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 26.2.0
-      - run: node --version
+      # ffmpeg and ffprobe for the checks of recordings and of the muxer below.
+      - name: ffmpeg
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends ffmpeg
+      - run: node --version && ffmpeg -version | head -n1
       # Syntax of every script of the extension and of the test drivers.
       - name: node --check
         run: git ls-files -z 'extension/*.js' 'extension/*.mjs' 'desktop/scripts/*.mjs' 'desktop/crates/streamtap-app/ui/*.js' | xargs -0 -n1 node --check
@@ -114,16 +244,15 @@ jobs:
       - run: node extension/scripts/test-firefox.mjs
       # The target "file on the device": the real sink link with a recorder, fake downloads API.
       - run: node extension/scripts/test-file-target.mjs
-      # The muxer of the target "a video on this device" on real fMP4 fixtures (ffprobe/ffmpeg checks where installed).
+      # The muxer of the target "a video on this device" on real fMP4 fixtures (checked with ffprobe/ffmpeg).
       - run: node extension/scripts/test-fmp4-mux.mjs
       # Baseline guard: no feature of Baseline 2023 that Chrome got only in 117-120 without detection or polyfill.
       - run: node extension/scripts/test-baseline.mjs
       # Every setTimeout/setInterval of the shipped code says why it waits; the app's poll stops while its window is hidden.
       - run: node extension/scripts/test-timers.mjs
       # The machine part of judging a recording (desktop/scripts/check-recording.mjs: container, length, tracks, pauses,
-      # black throughout) against lavfi recordings, each wrong one red. Without ffmpeg it exits 3: allowed on a pull
-      # request's hosted runner only, the self-hosted one has ffmpeg.
-      - run: node desktop/scripts/test-check-recording.mjs || { rc=$?; [ "$rc" = 3 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; }
+      # black throughout) against lavfi recordings, each wrong one red; ffmpeg is installed above.
+      - run: node desktop/scripts/test-check-recording.mjs
       # The target "the sink over the tailnet": pairing, the login with a non-extractable key, every refusal, fake sink.
       - run: node extension/scripts/test-tailnet.mjs
       # The popup in a fake DOM: forged values come out as text, never as markup.
@@ -135,56 +264,55 @@ jobs:
 
   # The app's page in a real Chrome: axe in light and dark, also hovered and focused; then the extension's popup, every
   # page of it on a PC and on a phone (touch targets, no sideways scrolling). Playwright and axe come at fixed
-  # versions from tools/page-check; streamtap has no other Node dependency.
+  # versions from tools/page-check; streamtap has no other Node dependency. Then the test sheet of the buttons at a
+  # fixed version of testing.nvim; --strict: a sheet that could not run is red here.
   page:
-    runs-on: ${{ github.event_name == 'pull_request' && 'windows-latest' || fromJSON('["self-hosted","windows"]') }}
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: ${{ github.event_name == 'pull_request' && 'bash' || 'C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -e -o pipefail {0}' }}
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.results).page != 'reuse' }}
+    runs-on: windows-2025
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
         with:
           persist-credentials: false
-      - if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 26.2.0
-      - if: ${{ github.event_name == 'pull_request' }}
-        run: npm install --global pnpm@10.29.2
+      - run: npm install --global pnpm@10.29.2
       - run: node --version && pnpm --version
       - run: pnpm --dir tools/page-check install --frozen-lockfile
       - run: node tools/page-check.mjs tools/page-check/node_modules
-      # The test sheets (TESTS/sheets, .testing.lua) at a fixed version of testing.nvim; --strict: a sheet that could
-      # not run is red here. Only on the maintainer's runner: nvim comes from its PATH, the hosted VM has none.
-      - if: ${{ github.event_name != 'pull_request' }}
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
+      - uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7 # v1.6.1
+        with:
+          neovim: true
+          version: v0.12.2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
         with:
           repository: WKDSteve/testing.nvim
           ref: 1a0ec9d5b18ffb50a5fde92e3316d251b0582b12
           path: .deps/testing.nvim
           persist-credentials: false
-      - if: ${{ github.event_name != 'pull_request' }}
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
         with:
           repository: WKDSteve/lib.nvim
           ref: 37bf8bd87858ca84b26cf271605fab0679ddaddb
           path: .deps/lib.nvim
           persist-credentials: false
-      - if: ${{ github.event_name != 'pull_request' }}
-        # by name: mse-capture loads the extension, which needs Playwright's full Chromium (job extension-sheet)
-        run: nvim -n -i NONE --headless -u NONE -l .deps/testing.nvim/scripts/testing.lua sheets run --sheet button-looks --root . --strict
+      # by name: mse-capture loads the extension, which needs Playwright's full Chromium (job extension-sheet)
+      - run: nvim -n -i NONE --headless -u NONE -l .deps/testing.nvim/scripts/testing.lua sheets run --sheet button-looks --root . --strict
         env:
           LIB_NVIM_DIR: ${{ github.workspace }}/.deps/lib.nvim
 
   # The extension itself in a browser: TESTS/sheets/mse-capture.sheet.lua loads extension/ unpacked into Playwright's
   # full Chromium, against a real sink built here and the repository's own MSE fixture (tools/sheet-mse.mjs): never a
   # page of somebody else, never real DRM. drm-refused plays the same fixture after setting MediaKeys of ClearKey (built
-  # into every browser, nothing encrypted): the extension must refuse it. That Chromium does not start on the maintainer's runner and branded Chrome refuses
-  # an unpacked extension, so this one job runs on a hosted Linux VM for every event (tools/check-workflows.py,
-  # HOSTED_CI_JOBS): a throwaway machine either way, nothing of the author's.
+  # into every browser, nothing encrypted): the extension must refuse it. Branded Chrome refuses an unpacked extension,
+  # so this one job runs on Linux.
   extension-sheet:
-    runs-on: ubuntu-latest
+    needs: plan
+    # A name with a hyphen is read by index: `.extension-sheet` would be a minus.
+    if: ${{ fromJSON(needs.plan.outputs.results)['extension-sheet'] != 'reuse' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
@@ -197,6 +325,9 @@ jobs:
       - run: pnpm --dir tools/page-check install --frozen-lockfile
       # playwright-core of tools/page-check installs the Chromium of its own version, with the libraries it needs
       - run: tools/page-check/node_modules/.bin/playwright-core install --with-deps chromium
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
       # The toolchain of desktop/rust-toolchain.toml; the sink itself is built by the app entry of .testing.lua.
       - run: rustup show active-toolchain || rustup toolchain install
         working-directory: desktop
@@ -233,84 +364,3 @@ jobs:
       - run: nvim -n -i NONE --headless -u NONE -l .deps/testing.nvim/scripts/testing.lua sheets run --sheet host-no-app --root . --strict
         env:
           LIB_NVIM_DIR: ${{ github.workspace }}/.deps/lib.nvim
-
-  # A control or invisible character in a tracked text file (a backspace in a path, a bidirectional override in
-  # source) is refused; the tool tests itself.
-  hygiene:
-    runs-on: ${{ github.event_name == 'pull_request' && 'windows-latest' || fromJSON('["self-hosted","windows"]') }}
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: ${{ github.event_name == 'pull_request' && 'bash' || 'C:\PROGRA~1\Git\bin\bash.exe --noprofile --norc -e -o pipefail {0}' }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
-        with:
-          persist-credentials: false
-      - if: ${{ github.event_name == 'pull_request' }}
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: 3.14.6
-      # taiki-e/install-action does not know actionlint on Windows. The Go proxy checks the module against its checksum.
-      - if: ${{ github.event_name == 'pull_request' }}
-        run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          go env GOPATH | sed 's|$|/bin|' >> "$GITHUB_PATH"
-      - run: python -m unittest discover tools
-      - run: python tools/check-control-chars.py
-      # scripts/uninstall-entry.ps1 is the file of appkit's release kit at the commit the workflows pin it to. Copy of
-      # appkit's tool.
-      - run: python tools/check-release-kit-copy.py
-      # No process is started by hand outside the files of tools/process-starts.allow (docs/PROCESSES.md). Copy of
-      # appkit's tool.
-      - run: python tools/check-process-starts.py
-      # Every colour of the app's UI comes from palette.css (generated from the icon by the app icons tool of the
-      # tasks vault); a hex colour or a colour function in any other stylesheet is refused. Copy of appkit's tool.
-      - run: python tools/check-color-literals.py --root desktop/crates/streamtap-app/ui --tokens desktop/crates/streamtap-app/ui/palette.css
-      # What the two UIs ship (the extension without its tests, the app's page) stays within the budgets of
-      # tools/check-size.py: plain files without a bundler grow by every line, so a growth past the margin is decided
-      # on purpose.
-      - run: python tools/check-size.py
-      # The rules of the workflows (release.yml, rolling.yml, this one): actions pinned by commit, appkit's release-kit
-      # on one commit, self-hosted runner only, no pull request trigger, a release stays a draft; --online asks each
-      # action's repository whether its tag still names the pinned commit.
-      # Its own step with its own limit: a stalled connection to github.com must not eat the time of the steps below.
-      - name: Workflow rules
-        timeout-minutes: 3
-        run: python tools/check-workflows.py --online
-      # Syntax and expressions of the workflows, which the rules above do not read. The runner has it
-      # (TOOLS/self-hosted-runner.md, `runners.ps1 check`).
-      - run: actionlint
-      # scripts/install.ps1, build-install.ps1 and uninstall.ps1 against stand-in programs: install folder, Start menu folder and
-      # data folders in a temp folder of the test, the registry root a throw-away HKCU key it removes; the runner's
-      # own Start menu, uninstall entries and browser keys are left alone, nothing is built.
-      - name: Install and uninstall scripts
-        shell: pwsh
-        run: pwsh -NoProfile -File scripts/test-install.ps1
-      # scripts/package-release.ps1 against stand-in programs (nothing is built): the zip's contents, checksums,
-      # reproducibility, the refusals, then the unpacked zip's install.ps1 into temp places and the uninstall. The
-      # release and rolling workflows run it again on the zip they are about to publish.
-      - name: Release packaging
-        shell: pwsh
-        run: pwsh -NoProfile -File scripts/test-release.ps1
-      - name: PSScriptAnalyzer on the scripts
-        shell: pwsh
-        run: |
-          # The gallery is down now and then: a copy of the pinned version on the runner is enough, and a download is
-          # tried a few times.
-          $pinned = Get-Module PSScriptAnalyzer -ListAvailable | Where-Object Version -EQ '1.24.0'
-          for ($try = 1; -not $pinned -and $try -le 3; $try++) {
-              try {
-                  Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force -ErrorAction Stop
-                  $pinned = $true
-              }
-              catch {
-                  if ($try -eq 3) { throw }
-                  Start-Sleep -Seconds (20 * $try)
-              }
-          }
-          # Import by version too: autoloading would take the newest copy on the runner, not the pinned one.
-          Import-Module PSScriptAnalyzer -RequiredVersion 1.24.0
-          (Get-Module PSScriptAnalyzer).Version
-          $found = @(Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error, Warning)
-          $found | Format-Table -AutoSize | Out-String | Write-Output
-          if ($found) { exit 1 }

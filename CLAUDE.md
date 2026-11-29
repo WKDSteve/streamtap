@@ -25,7 +25,7 @@ What CI runs (`.github/workflows/ci.yml`), the parts that run on Linux:
   `tools/check-color-literals.py`, `tools/check-workflows.py`
 
 A new process start belongs in `tools/process-starts.allow` and `docs/PROCESSES.md`. The workflows follow the rules of
-`tools/check-workflows.py` (actions pinned by commit, a pull request never on the self-hosted runner).
+`tools/check-workflows.py` (actions pinned by commit, CI on hosted images of a named version, release and rolling build on the self-hosted runner).
 
 ## Commits
 

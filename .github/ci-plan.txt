@@ -1,0 +1,20 @@
+# The paths every job of ci.yml reads (git pathspecs), named once: the job `plan` (appkit ci-kit/plan, format in
+# ci-kit/ci_plan.py) marks a job `reuse` when an earlier run of an ancestor had it green and none of its paths changed
+# since. ci-kit/check (job hygiene) holds ci.yml to this file.
+visibility: public
+
+# What changes every job: the tools and the workflows.
+@common = tools,.github,.gitattributes
+
+# The sink, the host and the app; their test drivers read the extension's modules (test-file-target, tailnet).
+rust = @common,desktop,extension,scripts
+# The extension's own tests, and the drivers of desktop/scripts and the app's UI they share.
+extension = @common,extension,desktop/scripts,desktop/crates/streamtap-app/ui
+# The app's page and the extension's popup in Chrome, and the sheet of the buttons.
+page = @common,desktop/crates/streamtap-app/ui,extension,assets,TESTS,.testing.lua
+# The extension in Chromium against a sink built here.
+extension-sheet = @common,desktop,extension,assets,TESTS,.testing.lua
+# The install, uninstall and release scripts against stand-ins.
+scripts = @common,scripts,assets
+# No paths: hygiene runs for every new tree (it is the cheap one, and it reads the whole tree).
+hygiene =
