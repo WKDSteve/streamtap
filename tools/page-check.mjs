@@ -373,6 +373,71 @@ try {
   await browser.close();
 }
 
+// ---- the popup in Firefox --------------------------------------------------------------------------------------------
+// Firefox for Android shows the popup as a page of its own. With PAGE_CHECK_FIREFOX=1 (and a Firefox of the Playwright
+// version above, `npx playwright install firefox` or PLAYWRIGHT_BROWSERS_PATH) every page of it is opened in Playwright's
+// Firefox at the width of a phone, light and dark, in English and German: one page shown, no sideways scrolling, a long
+// path wraps, no console error, the asked colour scheme and language. Firefox has no mobile emulation (`isMobile`): the
+// device, its back gesture and its keyboard stay a hand run (streamtap/handlauf-popup-am-fairphone-seiten-und-beide-sprachen).
+if (process.env.PAGE_CHECK_FIREFOX) {
+  const { firefox } = require("@playwright/test");
+  const fx = await firefox.launch({ headless: true });
+  try {
+    for (const locale of ["en-US", "de-DE"]) {
+      for (const scheme of ["light", "dark"]) {
+        for (const view of [
+          { name: "home", hash: "", target: "file" },
+          { name: "target", hash: "#target", target: "tailnet" },
+          { name: "sources", hash: "#sources", target: "" },
+          { name: "about", hash: "#about", target: "" },
+        ]) {
+          const label = `firefox popup ${view.name}, phone width, ${scheme}, ${locale}`;
+          const ctx = await fx.newContext({ viewport: { width: 360, height: 740 }, hasTouch: true, colorScheme: scheme, locale });
+          const p = await ctx.newPage();
+          const errors = [];
+          p.on("pageerror", (error) => errors.push(String(error)));
+          p.on("console", (message) => {
+            if (message.type() === "error") errors.push(message.text());
+          });
+          try {
+            await p.addInitScript(chromeStub, { target: view.target });
+            await p.goto(popup_url + view.hash);
+            await p.waitForFunction(() => document.getElementById("target-line").textContent !== "", null, { timeout: 30_000 });
+            await p.evaluate(() => {
+              for (const d of document.querySelectorAll("details")) d.open = true;
+            });
+            const seen = await p.evaluate(() => ({
+              pages: [...document.querySelectorAll("main")].filter((m) => m.getClientRects().length > 0).map((m) => m.id),
+              lang: document.documentElement.lang,
+              dark: matchMedia("(prefers-color-scheme: dark)").matches,
+              sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            }));
+            check(`${label}: one page`, seen.pages.join() === `page-${view.name}`, seen.pages.join());
+            check(`${label}: the language asked for`, seen.lang === locale.slice(0, 2), seen.lang);
+            check(`${label}: the colour scheme asked for`, seen.dark === (scheme === "dark"));
+            check(`${label}: no sideways scrolling`, seen.sideways <= 0, `${seen.sideways}px`);
+            check(`${label}: no console error`, errors.length === 0, errors.join("; "));
+            const wide = await p.evaluate((word) => {
+              const lines = [...document.querySelectorAll("main:not([hidden]) :is(div, p, span)[id]")].filter((n) => n.getClientRects().length > 0 && n.children.length === 0);
+              for (const n of lines) n.textContent = word;
+              // Measured against the page's box, not scrollWidth: Firefox gives an inline element (a span) a scrollWidth
+              // beside its clientWidth of 0, which reads as an overflow that is none.
+              const over = lines.filter((n) => n.getBoundingClientRect().right > n.closest("main").getBoundingClientRect().right + 0.5);
+              return { over: over.map((n) => n.id), sideways: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+            }, "x".repeat(120));
+            check(`${label}: a path of 120 characters wraps`, wide.over.length === 0 && wide.sideways <= 0, `${wide.over.join(", ")}; ${wide.sideways}px`);
+            if (shots) await p.screenshot({ path: join(shots, `firefox-${view.name}-${scheme}-${locale}.png`), fullPage: true });
+          } finally {
+            await ctx.close();
+          }
+        }
+      }
+    }
+  } finally {
+    await fx.close();
+  }
+}
+
 if (failed.length) {
   console.error(`page-check: ${failed.length} failed`);
   process.exit(1);
