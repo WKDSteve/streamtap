@@ -49,12 +49,15 @@ defaults:
 
 jobs:
   prepare:
-    # Only a green run that came from a push to main (not a pull request).
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') }}
+    # Every completed CI run of a push to main (not a pull request), red ones too: while a descendant of the newest green
+    # commit is still in CI, prepare builds nothing, and that descendant's run decides: it builds the descendant when it
+    # is green and the older commit it waited for when it is red (appkit release-kit/README.md).
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push' }}
     runs-on: [self-hosted, windows]
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read        # the CI runs of main: which are green, which still run
     outputs:
       current: ${{ steps.prepare.outputs.current }}
       sha: ${{ steps.prepare.outputs.sha }}
