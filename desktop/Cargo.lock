@@ -85,9 +85,10 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 [[package]]
 name = "appkit-core"
 version = "0.0.0"
-source = "git+https://github.com/WKDSteve/appkit?tag=v0.49.0#97dfeac45e40c0251a220a80115a69cae2310e29"
+source = "git+https://github.com/WKDSteve/appkit?tag=v0.95.0#f638a71b6b449923d7b0572d9d04c0a4737a01ff"
 dependencies = [
  "getrandom 0.4.3",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
@@ -97,7 +98,7 @@ dependencies = [
 [[package]]
 name = "appkit-hub"
 version = "0.0.0"
-source = "git+https://github.com/WKDSteve/appkit?tag=v0.49.0#97dfeac45e40c0251a220a80115a69cae2310e29"
+source = "git+https://github.com/WKDSteve/appkit?tag=v0.95.0#f638a71b6b449923d7b0572d9d04c0a4737a01ff"
 dependencies = [
  "aes-gcm",
  "appkit-core",
@@ -106,6 +107,7 @@ dependencies = [
  "hkdf",
  "hyper",
  "hyper-util",
+ "libc",
  "notify",
  "p256",
  "qrcode",
@@ -119,7 +121,7 @@ dependencies = [
 [[package]]
 name = "appkit-uninstall"
 version = "0.0.0"
-source = "git+https://github.com/WKDSteve/appkit?tag=v0.55.0#070cc02f1b5827553b500f269f65279f369f5906"
+source = "git+https://github.com/WKDSteve/appkit?tag=v0.95.0#f638a71b6b449923d7b0572d9d04c0a4737a01ff"
 
 [[package]]
 name = "atk"
@@ -3555,6 +3557,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 name = "streamtap-app"
 version = "0.1.0"
 dependencies = [
+ "appkit-core",
  "appkit-uninstall",
  "open",
  "qrcode",

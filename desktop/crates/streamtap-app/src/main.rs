@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod captures;
+mod check_start;
 mod config;
 mod config_access;
 mod hub;
@@ -757,6 +758,16 @@ fn main() -> ExitCode {
     if std::env::args().skip(1).any(|arg| arg == "--uninstall") {
         return appkit_uninstall::run(&uninstall::PRODUCT, std::env::args().skip(1));
     }
+    let context = tauri::generate_context!();
+    // `--check-start`: would the app start? One line, no window, no sink started (`check_start`).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(asked) = appkit_core::check_start::requested(&args) {
+        let code = match asked {
+            Ok(()) => check_start::run(&context),
+            Err(why) => appkit_core::check_start::usage(&format!("streamtap-app: {why}")),
+        };
+        return ExitCode::from(u8::try_from(code).unwrap_or(1));
+    }
     let app = tauri::Builder::default()
         .setup(|app| {
             let (config_dir, data_dir) = app_dirs(std::env::var_os(APP_DIR_ENV), || {
@@ -798,7 +809,7 @@ fn main() -> ExitCode {
             phone_devices,
             phone_revoke,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("cannot build the app");
     app.run(|handle, event| {
         if let RunEvent::Exit = event {

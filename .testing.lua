@@ -21,6 +21,10 @@ local function captures(prepare)
       "${temp}",
     },
     run = { "desktop/target/debug/streamtap-app.exe" },
+    -- `testing check-start`: the same program asked without a window (appkit-check-start/1: config, the embedded page,
+    -- the sink beside it, WebView2), with this env, so its config is the run's. No render is proven; the sheet is the
+    -- real start.
+    check_start = { exe = "desktop/target/debug/streamtap-app.exe", args = { "--check-start" } },
     env = {
       STREAMTAP_APP_DIR = "${temp}/app",
       WEBVIEW2_USER_DATA_FOLDER = "${temp}/webview",

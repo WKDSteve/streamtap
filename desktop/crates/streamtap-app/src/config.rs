@@ -249,6 +249,17 @@ impl Settings {
 /// that does not parse or validate is an error (the user's token is not
 /// silently replaced).
 pub(crate) fn load_or_create(path: &Path, data_dir: &Path) -> Result<Settings, String> {
+    if let Some(s) = read(path)? {
+        return Ok(s);
+    }
+    let s = Settings::defaults(data_dir);
+    save(path, &s)?;
+    Ok(s)
+}
+
+/// Reads and validates `path` without writing anything: `None` when it is
+/// not there yet (a first start), as `--check-start` asks.
+pub(crate) fn read(path: &Path) -> Result<Option<Settings>, String> {
     match fs::File::open(path) {
         Ok(f) => {
             let mut text = String::new();
@@ -259,13 +270,9 @@ pub(crate) fn load_or_create(path: &Path, data_dir: &Path) -> Result<Settings, S
                 .map_err(|e| format!("{} is not valid: {e}", path.display()))?;
             s.validate()
                 .map_err(|e| format!("{}: {e}", path.display()))?;
-            Ok(s)
+            Ok(Some(s))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let s = Settings::defaults(data_dir);
-            save(path, &s)?;
-            Ok(s)
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("cannot open {}: {e}", path.display())),
     }
 }
