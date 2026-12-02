@@ -474,6 +474,15 @@ ffprobe reports h264 640×360 + aac 48 kHz, 6.08 s.
 First real-browser run (Chrome, ARD Mediathek, 2026-10-31): one session,
 H.264 1280×720 + AAC, 630 s after reordering, full decode without errors.
 
+### Would the app start? (`--check-start`)
+
+`streamtap-app --check-start` answers without a window and without starting the sink: one line of JSON
+(`appkit-check-start/1` of appkit) with the checks `config` (`config.json` in the config folder, or
+`STREAMTAP_APP_DIR`, reads and is valid; none yet is a first start, and nothing is written), `assets` (the page
+the binary embeds), `sink` (`streamtap-sink` beside the app, not started) and `webview2`. Exit `0` when all hold,
+`1` when one does not, `2` with other arguments. `testing check-start` of testing.nvim asks it this way for the
+apps of `.testing.lua`, with their env; a green line proves no render, the sheets start the real window.
+
 ## Hardening: done and deferred
 
 Done: loopback bind, exact origin check in the handshake, token before any
