@@ -305,7 +305,7 @@ jobs:
           path: .deps/lib.nvim
           persist-credentials: false
       # by name: mse-capture loads the extension, which needs Playwright's full Chromium (job extension-sheet)
-      - run: nvim -n -i NONE --headless -u NONE -l .deps/testing.nvim/scripts/testing.lua sheets run --sheet button-looks --root . --strict
+      - run: nvim -n -i NONE --headless -u NONE -l .deps/testing.nvim/scripts/testing.lua sheets run --sheet button-looks --sheet ffmpeg-missing --root . --strict
         env:
           LIB_NVIM_DIR: ${{ github.workspace }}/.deps/lib.nvim
 
