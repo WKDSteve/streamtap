@@ -106,6 +106,9 @@ local steps = {
     timeout = "10m",
   },
   ["page-check"] = { run = { "node", "tools/page-check.mjs", "tools/page-check/node_modules" }, timeout = "10m" },
+  -- the sheets of the job page, by name: the extension sheets need Playwright's full Chromium (job extension-sheet),
+  -- host-no-app registers a native messaging host, and the desktop sheets need a window
+  sheets = { preset = "sheets", args = { "--sheet", "button-looks", "--sheet", "ffmpeg-missing", "--strict" } },
 }
 local quick = { "fmt", "tools-test", "control-chars", "process-starts", "color-literals", "check-size" }
 for _, file in ipairs(node_tests) do
@@ -120,7 +123,7 @@ return {
     profiles = {
       quick = quick,
       full = { "quick", "clippy", "test" },
-      browser = { "page-install", "page-check" },
+      browser = { "page-install", "page-check", "sheets" },
     },
     steps = steps,
   },
