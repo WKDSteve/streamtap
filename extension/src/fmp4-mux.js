@@ -9,7 +9,7 @@
 // fragment with absolute data offsets. Then nothing is made here, and the recording goes to the PC instead, where the
 // sink's code handles all of it (`streamtap-sink replay`, `mux`).
 //
-// Within the common case it is honest about what it holds: a fragment appended again after a seek (same track, same
+// Within the common case it is accurate about what it holds: a fragment appended again after a seek (same track, same
 // decode time) is kept once; one that overlaps the one before is dropped; a gap between fragments (more than 50 ms or
 // 1 % of the fragment's length) is reported with its length.
 
