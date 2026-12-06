@@ -33,7 +33,90 @@ local function captures(prepare)
   }
 end
 
+-- `ci`: the pipeline of `testing ci` / `testing ci commit` (testing.nvim docs/CI.md, "Native apps") as process steps,
+-- so a commit is checked in a worktree of its own and never in the checkout other sessions work in. streamtap has no
+-- Lua spec, so `--quick` has no spec selection to make: `quick` is the cheap part that reaches every diff (format, the
+-- repository's own checks and the Node tests of the extension, as the jobs hygiene and extension of the CI), `full`
+-- adds clippy and the Rust tests (job rust). `browser` is the page check of the job page (Chrome, axe): not in `full`,
+-- it needs the Chrome of the machine; run it by name (`--profile=browser`). A worktree has no `desktop/target/`: start
+-- the run with CARGO_TARGET_DIR set to the target of the main checkout (cargo locks it). cargo and node live on
+-- Windows, not in WSL2: start a quick run with `--no-wsl`.
+
+-- On Windows pnpm is a shell script libuv cannot spawn, so the step starts the pnpm.cmd shim; elsewhere it is `pnpm`.
+local pnpm = package.config:sub(1, 1) == "\\" and "pnpm.cmd" or "pnpm"
+local manifest = { "--manifest-path", "desktop/Cargo.toml" }
+
+---A cargo command on the workspace in desktop/.
+---@param sub string
+---@param ... string
+---@return string[]
+local function cargo(sub, ...)
+  return { "cargo", sub, manifest[1], manifest[2], ... }
+end
+
+-- the Node tests of the extension job, one step each
+local node_tests = {
+  "extension/scripts/test-hook.mjs",
+  "extension/scripts/test-content.mjs",
+  "extension/scripts/test-pairing.mjs",
+  "extension/scripts/test-source-policy.mjs",
+  "extension/scripts/test-firefox.mjs",
+  "extension/scripts/test-file-target.mjs",
+  "extension/scripts/test-fmp4-mux.mjs",
+  "extension/scripts/test-baseline.mjs",
+  "extension/scripts/test-timers.mjs",
+  "desktop/scripts/test-check-recording.mjs",
+  "extension/scripts/test-tailnet.mjs",
+  "extension/scripts/test-popup.mjs",
+  "desktop/scripts/test-sink-link.mjs",
+  "desktop/scripts/test-app-ui.mjs",
+}
+
+local steps = {
+  fmt = { run = cargo("fmt", "--all", "--check") },
+  ["tools-test"] = { run = { "python", "-m", "unittest", "discover", "tools" }, timeout = "5m" },
+  ["control-chars"] = { run = { "python", "tools/check-control-chars.py" }, timeout = "2m" },
+  ["process-starts"] = { run = { "python", "tools/check-process-starts.py" }, timeout = "2m" },
+  ["color-literals"] = {
+    run = {
+      "python",
+      "tools/check-color-literals.py",
+      "--root",
+      "desktop/crates/streamtap-app/ui",
+      "--tokens",
+      "desktop/crates/streamtap-app/ui/palette.css",
+    },
+    timeout = "2m",
+  },
+  ["check-size"] = { run = { "python", "tools/check-size.py" }, timeout = "2m" },
+  clippy = {
+    run = cargo("clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"),
+    timeout = "40m",
+  },
+  test = { run = cargo("test", "--workspace", "--locked"), timeout = "40m" },
+  ["page-install"] = {
+    run = { pnpm, "--dir", "tools/page-check", "install", "--frozen-lockfile", "--prefer-offline" },
+    timeout = "10m",
+  },
+  ["page-check"] = { run = { "node", "tools/page-check.mjs", "tools/page-check/node_modules" }, timeout = "10m" },
+}
+local quick = { "fmt", "tools-test", "control-chars", "process-starts", "color-literals", "check-size" }
+for _, file in ipairs(node_tests) do
+  local name = "node-" .. file:match("([^/]+)%.mjs$")
+  steps[name] = { run = { "node", file }, timeout = "5m" }
+  quick[#quick + 1] = name
+end
+
 return {
+  ci = {
+    default = "full",
+    profiles = {
+      quick = quick,
+      full = { "quick", "clippy", "test" },
+      browser = { "page-install", "page-check" },
+    },
+    steps = steps,
+  },
   sheets = {
     -- the Chrome of the machine, like tools/page-check.mjs; playwright-core comes at a fixed version from that folder
     -- (pnpm --dir tools/page-check install --frozen-lockfile)
