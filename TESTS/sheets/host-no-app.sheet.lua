@@ -8,6 +8,7 @@
 --   testing sheets run --sheet host-no-app
 return {
   id = "streamtap.host-no-app",
+  feature = "streamtap.pairing",
   title = "streamtap: the host of this build, started by Chromium, says that the app is not running",
   task = "streamtap/live-check-browser-koppeln-nach-dem-bridge-handshake",
   engine = "browser",

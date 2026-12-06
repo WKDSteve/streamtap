@@ -2,8 +2,12 @@
 // side answers, with something in every part of the page. tools/page-check.mjs puts it in as an init script,
 // tools/sheet-page.mjs into a copy of the page for the test sheets. It runs in the page, so it uses nothing from outside.
 
-/** Sets `window.__TAURI__` before the page's scripts run. */
-export function bridge() {
+/**
+ * Sets `window.__TAURI__` before the page's scripts run. `overrides` replace fields of the snapshot, for a sheet that
+ * needs another state of the app (tools/sheet-page.mjs --no-ffmpeg).
+ * @param {Record<string, unknown>} [overrides]
+ */
+export function bridge(overrides = {}) {
   const settings = { port: 17650, token: "a-token", captures_dir: "C:/captures", tailnet: "pc.example.ts.net", language: "en", theme: "system" };
   const snapshot = {
     sink: { state: "stopped" },
@@ -38,6 +42,7 @@ export function bridge() {
         connections: [{ id: "k1", approved: true, browser: "chrome", profile: "Default", tabs: [{ id: 7, title: "A video", host: "video.example.invalid", favicon: null, active: true, drm: false, tapping: false }] }],
         approvals: [{ instance: "p-1", browser: "chrome", profile: "Default", connected: true }], store_error: null },
     },
+    ...overrides,
   };
   // The phones of the sink (the panel asks only while the sink runs): one paired phone, and a pairing code whose QR
   // code is a pattern, not a real code.

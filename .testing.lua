@@ -5,10 +5,17 @@
 ---its settings and the one capture `prepare` (tools/sheet-captures.mjs) writes there, WEBVIEW2_USER_DATA_FOLDER the
 ---page's storage. Nothing of the person's settings, captures or browser registration is read or written.
 ---@param prepare string[]
+---@param with_sink boolean|nil also build streamtap-sink, which the app looks for beside it
 ---@return table
-local function captures(prepare)
+local function captures(prepare, with_sink)
+  local build = { "cargo", "build", "--manifest-path", "desktop/Cargo.toml", "-p", "streamtap-app" }
+  if with_sink then
+    build[#build + 1] = "-p"
+    build[#build + 1] = "streamtap-sink"
+  end
+  build[#build + 1] = "--locked"
   return {
-    build = { "cargo", "build", "--manifest-path", "desktop/Cargo.toml", "-p", "streamtap-app", "--locked" },
+    build = build,
     prepare = prepare,
     -- Explorer keeps the window of "Open folder" after the run removes the folder: closed here, and only that one
     cleanup = {
@@ -128,6 +135,11 @@ return {
         run = { "node", "tools/sheet-page.mjs", "${temp}" },
         ready = { stdout = "^file:", as = "link" },
       },
+      -- The same page as the app shows it without ffmpeg on the PATH (ffmpeg-missing).
+      ["page-no-ffmpeg"] = {
+        run = { "node", "tools/sheet-page.mjs", "${temp}", "--no-ffmpeg" },
+        ready = { stdout = "^file:", as = "link" },
+      },
       -- A real streamtap-sink and a page with an MSE player of the repository's own fixture (tools/sheet-mse.mjs), for
       -- the sheets that load the extension (mse-capture, drm-refused). The sink listens on 17651 with the fixed token
       -- of the sheets; its captures go to the folder of the run.
@@ -159,6 +171,9 @@ return {
       -- The same with a real video of a minute as the result (ffmpeg on the PATH), for "Open result" (open-result): its
       -- player is closed by the sheet's `close` step, a sheet-driver of appkit from 2026-11-16 or later.
       ["captures-video"] = captures({ "node", "tools/sheet-captures.mjs", "${temp}/app", "--video" }),
+      -- The same app with streamtap-sink built beside it, so Start runs a real sink of this build on the port of the
+      -- run's config (17651), never the person's (sink).
+      ["captures-sink"] = captures({ "node", "tools/sheet-captures.mjs", "${temp}/app" }, true),
     },
   },
 }

@@ -6,6 +6,7 @@
 --   testing sheets run --sheet mse-capture
 return {
   id = "streamtap.mse-capture",
+  feature = "streamtap.capture",
   title = "streamtap: the extension taps an MSE append and the sink writes it with its track",
   task = "streamtap/track-id-live-gegen-echten-browser-mitschnitt-pruefen",
   engine = "browser",

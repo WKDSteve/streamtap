@@ -8,6 +8,7 @@
 --   testing sheets run --sheet pairing-alarm
 return {
   id = "streamtap.pairing-alarm",
+  feature = "streamtap.pairing",
   title = "streamtap: a reconnect wait of 30 s or more to the desktop app is an alarm, not a service worker timer",
   task = "streamtap/settimeout-stellen-pruefen",
   engine = "browser",
