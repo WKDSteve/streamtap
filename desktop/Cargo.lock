@@ -83,10 +83,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
+name = "appkit-check-start"
+version = "0.0.0"
+source = "git+https://github.com/WKDSteve/appkit?tag=v0.99.0#921f792fe83a6a49fc08007baaa59f4ed6a82e3e"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "appkit-core"
 version = "0.0.0"
-source = "git+https://github.com/WKDSteve/appkit?tag=v0.95.0#f638a71b6b449923d7b0572d9d04c0a4737a01ff"
+source = "git+https://github.com/WKDSteve/appkit?tag=v0.99.0#921f792fe83a6a49fc08007baaa59f4ed6a82e3e"
 dependencies = [
+ "appkit-check-start",
  "getrandom 0.4.3",
  "libc",
  "serde",
@@ -98,7 +109,7 @@ dependencies = [
 [[package]]
 name = "appkit-hub"
 version = "0.0.0"
-source = "git+https://github.com/WKDSteve/appkit?tag=v0.95.0#f638a71b6b449923d7b0572d9d04c0a4737a01ff"
+source = "git+https://github.com/WKDSteve/appkit?tag=v0.99.0#921f792fe83a6a49fc08007baaa59f4ed6a82e3e"
 dependencies = [
  "aes-gcm",
  "appkit-core",
@@ -121,7 +132,7 @@ dependencies = [
 [[package]]
 name = "appkit-uninstall"
 version = "0.0.0"
-source = "git+https://github.com/WKDSteve/appkit?tag=v0.95.0#f638a71b6b449923d7b0572d9d04c0a4737a01ff"
+source = "git+https://github.com/WKDSteve/appkit?tag=v0.99.0#921f792fe83a6a49fc08007baaa59f4ed6a82e3e"
 
 [[package]]
 name = "atk"
