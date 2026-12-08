@@ -26,7 +26,7 @@ qrcode = { version = "0.14", default-features = false }
 open = { version = "5.4", default-features = false, features = ["shellexecute-on-windows"] }
 # `streamtap-app --check-start` (src/check_start.rs): the answer `appkit-check-start/1` of the kit, by tag like the
 # sink's appkit crates; Cargo.lock pins the commit.
-appkit-core = { git = "https://github.com/WKDSteve/appkit", tag = "v0.102.0" }
+appkit-core = { git = "https://github.com/WKDSteve/appkit", tag = "v0.103.0" }
 
 # Kill-on-close job objects tie the sink and mux children to the app (a hard kill of the app kills them too).
 # Safe wrapper; the unsafe Win32 calls live in the crate, the workspace forbids them in ours.
@@ -40,7 +40,7 @@ windows-permissions = "0.2"
 # `streamtap-app --uninstall`, what the entry in Settings > Apps runs: the app removes its install in its own
 # process, no PowerShell and no console window (src/uninstall.rs). The Windows calls live in the crate (MIT, no
 # dependency of its own), by tag like the sink's appkit crates; Cargo.lock pins the commit.
-appkit-uninstall = { git = "https://github.com/WKDSteve/appkit", tag = "v0.102.0" }
+appkit-uninstall = { git = "https://github.com/WKDSteve/appkit", tag = "v0.103.0" }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
