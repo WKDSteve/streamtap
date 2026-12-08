@@ -221,7 +221,7 @@ jobs:
     needs: plan
     if: ${{ fromJSON(needs.plan.outputs.results).extension != 'reuse' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
         with:
@@ -229,11 +229,33 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 26.2.0
-      # ffmpeg and ffprobe for the checks of recordings and of the muxer below.
+      # ffmpeg and ffprobe for the checks of recordings and of the muxer below. The Ubuntu mirror of the runner can
+      # stall (run 48093024049: four attempts ran into the job limit inside apt-get, none reached a test). Each try has
+      # its own time limit; a stalled mirror is left for the next one (the runner's own, then Azure's, then Ubuntu's
+      # archive), and when all three fail the step says so instead of eating the job's time.
       - name: ffmpeg
+        timeout-minutes: 14
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -q -y --no-install-recommends ffmpeg
+          apt_opts=(-q -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+          for mirror in "" http://azure.archive.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/; do
+            if [ -n "$mirror" ]; then
+              echo "::warning title=apt mirror::the mirror stalled or failed, trying $mirror"
+              # Older images name the mirror in sources.list, newer ones in ubuntu.sources: the first goes quiet, the
+              # second is written anew. Other sources of the runner stay as they are.
+              if [ -f /etc/apt/sources.list ]; then sudo sed -i -E 's/^(deb(-src)? )/# \1/' /etc/apt/sources.list; fi
+              printf 'Types: deb\nURIs: %s\nSuites: %s %s-updates %s-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+                "$mirror" "$codename" "$codename" "$codename" | sudo tee /etc/apt/sources.list.d/ubuntu.sources > /dev/null
+            fi
+            # A failed index (a source of the runner that is down) alone is no reason to switch: the install says
+            # whether ffmpeg came.
+            timeout 90 sudo apt-get "${apt_opts[@]}" update || true
+            if timeout 150 sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends ffmpeg; then
+              exit 0
+            fi
+          done
+          echo "::error title=apt mirror::ffmpeg could not be installed from any of the three Ubuntu mirrors"
+          exit 1
       - run: node --version && ffmpeg -version | head -n1
       # Syntax of every script of the extension and of the test drivers.
       - name: node --check
