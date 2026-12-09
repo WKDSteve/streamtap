@@ -31,3 +31,6 @@ captures/
 
 # What a test sheet leaves to look at
 TESTS/sheets/out/
+
+# Agent worktrees (marksman reads only .gitignore)
+.claude/worktrees/
