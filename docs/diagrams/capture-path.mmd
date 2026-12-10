@@ -1,0 +1,10 @@
+%% How a video reaches the disk: tapped at appendBuffer, stored per SourceBuffer, muxed without re-encoding.
+flowchart TD
+    player[page player] -->|appendBuffer| hook[hook.js]
+    hook -->|postMessage| content[content.js]
+    content -->|port| worker[worker]
+    worker -->|WebSocket| sink[sink]
+    app[desktop app] -->|starts| sink
+    sink -->|per buffer| store[(segments)]
+    store -->|-c copy| mux[mux]
+    mux --> file[(video file)]

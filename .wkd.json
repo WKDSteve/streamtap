@@ -7,5 +7,12 @@
   },
   "commits": {
     "limit": 5
-  }
+  },
+  "diagrams": [
+    {
+      "file": "docs/diagrams/capture-path.mmd",
+      "title": "How a video reaches the disk",
+      "alt": "The extension's hook taps each segment the page's player passes to appendBuffer, the content script hands it to the extension's service worker, and the worker sends it over a loopback WebSocket to the sink the desktop app starts. The sink stores the segments per SourceBuffer, and the mux copies them into one video file with ffmpeg -c copy, without re-encoding."
+    }
+  ]
 }
