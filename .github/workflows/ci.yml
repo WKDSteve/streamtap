@@ -320,6 +320,19 @@ jobs:
       - run: node --version && pnpm --version
       - run: pnpm --dir tools/page-check install --frozen-lockfile
       - run: node tools/page-check.mjs tools/page-check/node_modules
+      # action-setup-vim unpacks the Neovim zip with `unzip -q <file>`, which the Windows image no longer has
+      # (rhysd/action-setup-vim#84): an unzip.cmd on PATH hands it to the tar.exe of Windows, which unpacks zip
+      # (the same step as in rules.nvim, tasks.nvim and hub-desktop).
+      - shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'unzip'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Set-Content -Path (Join-Path $dir 'unzip.cmd') -Encoding ascii -Value @(
+            '@echo off',
+            'if "%~1"=="-q" shift',
+            '"%SystemRoot%\System32\tar.exe" -xf "%~1"'
+          )
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
       - uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7 # v1.6.1
         with:
           neovim: true
