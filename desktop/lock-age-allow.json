@@ -1,0 +1,9 @@
+[
+  {
+    "crate": "ecdsa",
+    "version": "0.17.1",
+    "advisory": "yanked",
+    "reason": "0.17.0 is yanked (cargo audit --deny warnings refuses it, streamtap 89011d0); 0.17.1 is the only valid version, published 2026-12-09",
+    "until": "2026-12-16"
+  }
+]

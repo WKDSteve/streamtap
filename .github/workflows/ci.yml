@@ -132,6 +132,16 @@ jobs:
         working-directory: desktop
       - run: cargo deny check
         working-directory: desktop
+      # No crate version younger than a week (a hijacked release is caught within hours, usually), as in the apps of
+      # appkit. ci-kit/lock-age keeps the publication dates in the cache of GitHub (a hosted runner starts without them,
+      # and crates.io answers one request a second); the lock file is the one of desktop/, its allowances for a young
+      # security fix are desktop/lock-age-allow.json. tools/check-lock-age.py is a copy of appkit's tool.
+      - id: lock-age
+        uses: WKDSteve/appkit/ci-kit/lock-age@34481d1690d839bca0912053068b61029c1e3c00 # v0.106.0
+        with:
+          min-days: "7"
+          lock: desktop/Cargo.lock
+          args: --lock desktop/Cargo.lock
 
   # The install, uninstall and release scripts against stand-in programs, and PSScriptAnalyzer on them: Windows, the
   # registry root a throw-away HKCU key the test removes; nothing is built.
