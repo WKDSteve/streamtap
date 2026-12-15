@@ -623,9 +623,18 @@ globalThis.chrome = {
 };
 // A browser sends the extension origin by itself; Node's WebSocket needs it spelled out.
 const NodeWebSocket = globalThis.WebSocket;
+// The close event comes late, as from a sink on a loaded machine (16 runners share one PC): the scenarios must wait
+// for the retry window the link starts then, not for a fixed time after closing (a fixed 1.3 s missed it under load).
+const CLOSE_LAG_MS = 400;
 globalThis.WebSocket = class extends NodeWebSocket {
   constructor(url) {
     super(url, { headers: { Origin: origin } });
+  }
+  set onclose(f) {
+    super.onclose = typeof f === "function" ? (e) => setTimeout(() => f.call(this, e), CLOSE_LAG_MS) : f;
+  }
+  get onclose() {
+    return super.onclose;
   }
 };
 
@@ -671,6 +680,13 @@ const mp4Free = (text) => {
   return Buffer.concat([head, body]);
 };
 const status = (tab) => vm.runInThisContext(`sinkLinkStatus(${tab})`);
+// The tab's sockets are gone and their retry window has passed, so the next segment connects at once and is queued
+// meanwhile. Not a fixed wait from the close: the window starts when the socket's close event comes (sink-link.js
+// `scheduleRetry`), and on a loaded machine that comes late; a segment inside the window is dropped.
+const retryDue = (tab) => () =>
+  vm.runInThisContext(
+    `[...(sinkLinks.get(${tab}) || new Map()).values()].every((l) => !l.ws && !l.connecting && Date.now() >= l.nextRetryAt)`,
+  );
 const closeSockets = (tab) =>
   vm.runInThisContext(`for (const l of (sinkLinks.get(${tab}) || new Map()).values()) if (l.ws) l.ws.close();`);
 const rows = (d) =>
@@ -731,7 +747,7 @@ const half = Math.ceil(segments.length / 2);
   await waitUntil(sentAtLeast(1, 1 + half));
   check(status(1).connected && status(1).dropped === 0, `reconnect: phase 1 sent, nothing dropped (${JSON.stringify(status(1))})`);
   closeSockets(1);
-  await sleep(1300); // past the first retry delay
+  await waitUntil(retryDue(1));
   for (const s of segments.slice(half)) seg(p, s, false);
   p.onMessage({ t: "event", header: { name: "endofstream", sb: null } });
   await waitForRows("reconnec", [1 + half, 1 + segments.length - half]);
@@ -764,7 +780,7 @@ const half = Math.ceil(segments.length / 2);
   seg(p, init, true);
   await waitUntil(() => (status(2)?.dropped ?? 0) >= 1);
   check(!status(2).connected && status(2).dropped >= 1, `first-fail: first socket failed, init dropped (${JSON.stringify(status(2))})`);
-  await sleep(1300);
+  await waitUntil(retryDue(2));
   for (const s of segments.slice(0, 2)) seg(p, s, false);
   await waitForRows("firstfai", [3]);
   p.onDisconnect();
@@ -784,7 +800,7 @@ const half = Math.ceil(segments.length / 2);
   seg(p, segments[0], false);
   await waitUntil(sentAtLeast(3, 2));
   closeSockets(3);
-  await sleep(1300);
+  await waitUntil(retryDue(3));
   // Queued while the new socket connects: old media, then the new init and new media.
   seg(p, segments[1], false);
   seg(p, init, true, "B");
@@ -814,7 +830,7 @@ const half = Math.ceil(segments.length / 2);
   p.onMessage({ t: "segment", header: header(false, false, segments[0]), payload: dataUrl(segments[0]) });
   await waitUntil(sentAtLeast(4, 3));
   closeSockets(4);
-  await sleep(1300);
+  await waitUntil(retryDue(4));
   p.onMessage({ t: "segment", header: header(false, false, segments[1]), payload: dataUrl(segments[1]) });
   await waitForRows("splitrep", [3, 3]);
   p.onDisconnect();
