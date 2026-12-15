@@ -194,6 +194,13 @@ const renderHeader = (snap) => {
   btn.classList.toggle("primary", s.state !== "running");
 };
 
+// An error text from the app (config.rs) ends without a full stop; a text that follows it as the next sentence
+// needs one, or the two run together.
+const asSentence = (text) => {
+  const s = String(text).trimEnd();
+  return /[.!?:;]$/.test(s) ? s : `${s}.`;
+};
+
 // `rich`: the texts are ours and may mark a command with backticks (I18N.fill); a text from the sink never is.
 const notice = (kind, title, body, pre, rich = false) =>
   el("div", { class: `notice ${kind}` }, el("strong", { [rich ? "rich" : "text"]: title }), body ? el("span", { [rich ? "rich" : "text"]: body }) : null, pre ? el("pre", { text: pre }) : null);
@@ -203,7 +210,7 @@ const renderNotices = (snap) => {
   box.replaceChildren();
   const s = snap.sink;
   if (snap.config_error) {
-    box.append(notice("error", t("noticeConfigTitle"), t("noticeConfigBody", { error: snap.config_error })));
+    box.append(notice("error", t("noticeConfigTitle"), t("noticeConfigBody", { error: asSentence(snap.config_error) })));
   }
   if (!snap.sink_path) {
     box.append(notice("error", t("noSinkTitle"), t("noSinkBody"), null, true));

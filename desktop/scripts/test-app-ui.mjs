@@ -419,6 +419,20 @@ for (const [language, access, want] of [
   check(typeof body === "string" && body.includes(want[1]), `${what}: body ${body}`);
 }
 
+// The notice about an unreadable config.json ends the error text with a full stop before the next sentence:
+// config.rs gives one without, and one that already ends with a stop gets no second one.
+for (const [language, error, want] of [
+  ["en", "C:\\x\\config.json is not valid: expected value at line 1 column 1", "line 1 column 1. Defaults are active;"],
+  ["de", "cannot read C:\\x\\config.json: access denied", "access denied. Es gelten die Standardwerte;"],
+  ["en", "cannot open config.json.", "config.json. Defaults are active;"],
+]) {
+  const app = loadApp({ get_settings: () => ({ ...SETTINGS, language }), snapshot: () => ({ ...SNAPSHOT, config_error: error }) });
+  await settle();
+  const banner = app.byId("notices").children[0]; // the config notice comes first
+  const body = banner ? texts(banner)[1] : undefined;
+  check(typeof body === "string" && body.includes(want), `config notice (${language}) "${error}": body ${body}`);
+}
+
 // ---- the phones panel -------------------------------------------------------
 
 // The QR code keeps its two fixed colours in both themes, far apart.
