@@ -201,7 +201,10 @@ const until = async (cond) => {
   check(f.saveAs === false && f.conflictAction === "uniquify", "saved: no dialog, an existing name is not overwritten");
   check((await read(f.blob)) === "H A a1 a2", `saved: magic, hello, init, media in order (got ${await read(f.blob)})`);
   check(w.run("fileRecordedTotal") === 0, "saved: the bound is given back");
-  check(w.run("fileStatus(1)").saved[0].name === f.filename, "saved: the popup is told the name");
+  // The popup learns the name in the download's callback, which comes on a later timer: on a loaded machine after
+  // the blob was read above.
+  await until(() => w.run("fileStatus(1)").saved.length === 1);
+  check(w.run("fileStatus(1)").saved[0]?.name === f.filename, "saved: the popup is told the name");
   const out = process.argv.indexOf("--write");
   if (out >= 0 && process.argv[out + 1]) writeFileSync(process.argv[out + 1], Buffer.from(await f.blob.arrayBuffer()));
 }
