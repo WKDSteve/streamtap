@@ -924,9 +924,18 @@ const half = Math.ceil(segments.length / 2);
   await sleep(800);
   check(!status(200).connected, "limit: the 17th port is parked, no socket");
   ports[0].onDisconnect();
-  await sleep(300);
-  seg(extra, init, true);
-  await waitUntil(() => !!status(200)?.connected);
+  // The sink takes 16 connections too and frees port 0's only when it has seen its close: a socket that comes
+  // first is refused, and the link tries again on a later segment (after its retry window). A player keeps
+  // appending, so this keeps sending the init every 250 ms until the socket is open.
+  let sentAt = 0;
+  await waitUntil(() => {
+    if (status(200)?.connected) return true;
+    if (Date.now() - sentAt >= 250) {
+      sentAt = Date.now();
+      seg(extra, init, true);
+    }
+    return false;
+  });
   check(status(200).connected, "limit: the parked port connects once a slot is free");
   for (const p of ports.slice(1)) p.onDisconnect();
   extra.onDisconnect();
