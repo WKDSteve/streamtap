@@ -629,9 +629,23 @@ const CLOSE_LAG_MS = 400;
 globalThis.WebSocket = class extends NodeWebSocket {
   constructor(url) {
     super(url, { headers: { Origin: origin } });
+    // A browser follows a failed connection's error with a close event; the WebSocket of Node 22 (22.20.0 measured)
+    // fires only the error and stays CONNECTING, so the link would wait for its socket forever (first-fail).
+    this.addEventListener("error", () => {
+      setTimeout(() => {
+        if (!this.closeSeen && this.readyState !== NodeWebSocket.OPEN) this.closeNow?.({ code: 1006, reason: "", wasClean: false });
+      }, 100);
+    });
   }
   set onclose(f) {
-    super.onclose = typeof f === "function" ? (e) => setTimeout(() => f.call(this, e), CLOSE_LAG_MS) : f;
+    const lagged = typeof f === "function" ? (e) => setTimeout(() => f.call(this, e), CLOSE_LAG_MS) : f;
+    // One close event, from Node or from the error above, whichever comes first.
+    this.closeNow = typeof lagged === "function" ? (e) => {
+      if (this.closeSeen) return;
+      this.closeSeen = true;
+      lagged(e);
+    } : null;
+    super.onclose = this.closeNow;
   }
   get onclose() {
     return super.onclose;
