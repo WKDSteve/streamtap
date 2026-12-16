@@ -1,0 +1,61 @@
+[
+ {
+  "fragment": 0,
+  "set": 10,
+  "tsoAfter": 10,
+  "buffered": [
+   [
+    10,
+    10.999999
+   ]
+  ]
+ },
+ {
+  "fragment": 1,
+  "set": null,
+  "tsoAfter": 10,
+  "buffered": [
+   [
+    10,
+    12.002666
+   ]
+  ]
+ },
+ {
+  "fragment": 2,
+  "set": 12,
+  "tsoAfter": 10.037334,
+  "buffered": [
+   [
+    10,
+    11.92
+   ],
+   [
+    12,
+    12.04
+   ]
+  ]
+ },
+ {
+  "fragment": 3,
+  "set": null,
+  "tsoAfter": 10.037334,
+  "buffered": [
+   [
+    10,
+    14.045333
+   ]
+  ]
+ },
+ {
+  "fragment": 4,
+  "set": null,
+  "tsoAfter": 10.037334,
+  "buffered": [
+   [
+    10,
+    14.077333
+   ]
+  ]
+ }
+]

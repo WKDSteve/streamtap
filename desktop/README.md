@@ -363,7 +363,13 @@ Runs `ffmpeg -nostats -loglevel error -f mp4 -protocol_whitelist file [-itsoffse
   `media_time`); otherwise it starts at its `tfdt` plus the
   offset in effect, unless that does not continue within 100 ms of where the
   previous append ended (a discontinuity, a new period restarting `tfdt`):
-  then right there, as the browser does, and these are counted. A seek
+  then right there, as the browser does, and these are counted. Both are
+  only a model of the browser: where the next append saw the browser's own
+  `timestampOffset` (it rewrites it when it starts a group, and the hook reads
+  it at every append), the append lies at its `tfdt` plus that offset. With
+  audio and video in one SourceBuffer, Chromium starts the group at the frame
+  first in decode order over both tracks, not at the first `trun`: the model
+  was off by up to 77 ms there, and the next append overlapped this one. A seek
   without a set offset therefore plays after what came before it, as in the
   browser; a seek with one keeps its place and its gap is reported. A
   re-appended segment the sink did not store again (same bytes) still holds

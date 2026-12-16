@@ -2542,3 +2542,79 @@ fn what_is_no_recording_is_refused_and_writes_nothing() {
         "nothing written"
     );
 }
+
+/// A recording of the extension's hook in Chromium (`tools/sheet-mse.mjs`, pages `/seq-va?hook` and `/seq-av?hook`;
+/// how they were made: `tests/fixtures/README.md`): audio and video with B-frames in one `SourceBuffer` in sequence
+/// mode, the player setting `timestampOffset` before fragments 0 and 2. With its `truth`: the `timestampOffset` the
+/// browser had after each fragment.
+fn seq_fixture(name: &str) -> (TestDir, PathBuf, Vec<IndexRow>, Vec<f64>) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures");
+    let rec = fs::read(fixtures.join(format!("{name}.streamtap"))).expect("recording");
+    let truth: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(fixtures.join(format!("{name}.truth.json"))).expect("truth"),
+    )
+    .expect("truth json");
+    let truth = truth
+        .as_array()
+        .expect("one entry per fragment")
+        .iter()
+        .map(|f| f["tsoAfter"].as_f64().expect("tsoAfter"))
+        .collect();
+    let dir = temp_dir(name);
+    let done =
+        replay_from(&rec[..], &dir, &budget(16 * GIB, 64 * GIB), &refusals()).expect("replayed");
+    let rows = fs::read_to_string(done.dir.join("index.jsonl"))
+        .expect("index")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("row"))
+        .collect();
+    (dir, done.dir, rows, truth)
+}
+
+/// The append after a set `timestampOffset` lies where the browser put it (the offset it reported afterwards), not
+/// where the model of its first frame says: Chromium takes the frame first in decode order over both tracks, the
+/// model the first `trun`, and the next append overlapped it by up to 77 ms.
+#[test]
+fn sequence_mode_follows_the_offset_the_browser_reported() {
+    for name in ["seq-bframes-va", "seq-bframes-av"] {
+        let (_dir, cap, rows, truth) = seq_fixture(name);
+        let media: Vec<&IndexRow> = rows.iter().filter(|r| !r.is_init).collect();
+        assert_eq!(media.len(), truth.len(), "{name}: one row per fragment");
+        assert!(media.iter().all(|r| r.seq_mode && r.part == 0 && r.sb == 1));
+        let layouts = seq_layouts(&cap, &rows, &[(1, 0)]);
+        let moves = &layouts[&1];
+        // The browser's offset after a fragment is where that fragment lies (each appends one fragment).
+        let ts = media[0].timescale.expect("timescale");
+        let track = media[0].track;
+        for (i, (r, tso)) in media.iter().zip(&truth).enumerate() {
+            // An append that begins with the other track carries the first track's timescale (the hook reads one per
+            // init), so its tfdt cannot be checked here.
+            if r.track != track {
+                continue;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let want = (tso * f64::from(ts)).round() as i64;
+            assert_eq!(moves[&(0, r.offset)], want, "{name}: fragment {i}");
+        }
+        let init = fs::read(cap.join("sb1.p0.bin")).expect("part");
+        let init = &init[..usize::try_from(rows[0].len).expect("len")];
+        let track_ts = trak_timescales(init);
+        let clock = PartClock {
+            part: 0,
+            ts: Some(ts),
+            lift_ns: seq_lift(&rows, &layouts, &[(1, 0)]),
+            seq_moves: Some(moves),
+            raw_tracks: trak_count(init),
+            track_ts: &track_ts,
+        };
+        let ordered = order_media(&clock, &media);
+        assert!(ordered.timed, "{name}");
+        assert_eq!(
+            (ordered.covered, ordered.partial),
+            (0, 0),
+            "{name}: no overlap"
+        );
+    }
+}

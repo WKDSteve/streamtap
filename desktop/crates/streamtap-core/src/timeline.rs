@@ -50,12 +50,24 @@ pub type SeqMoves = HashMap<(u32, u64), i64>;
 /// like any append, so the next one continues after it, but keeps the move
 /// of the row it repeats. Returns the moves and the number of
 /// discontinuities.
+///
+/// Both of those are a model of what the browser does; what it did shows in
+/// the next append ([`seq_offset_after`]): the browser starts a group by
+/// rewriting `timestampOffset` itself, and the hook reads it at every
+/// append. Where the next append saw it, the row lies at its `tfdt` plus
+/// that offset, whatever the browser took as the first frame's presentation
+/// time (an edit list it ignores, a reordered first frame). Otherwise a
+/// lead the model gets wrong by less than 100 ms would let the next append
+/// overlap this one by that much.
 pub fn seq_layout(rows: &[&IndexRow], leads: &SeqMoves) -> (SeqMoves, usize) {
     const NS: i128 = 1_000_000_000;
     let mut moves = HashMap::new();
     let mut group_end: Option<i128> = None;
     let mut jumps = 0;
-    for r in rows.iter().filter(|r| !r.is_init && r.seq_mode) {
+    for (i, r) in rows.iter().enumerate() {
+        if r.is_init || !r.seq_mode {
+            continue;
+        }
         let (Some(t), Some(d), Some(ts)) = (
             r.tfdt,
             r.dur.filter(|d| *d > 0),
@@ -67,7 +79,15 @@ pub fn seq_layout(rows: &[&IndexRow], leads: &SeqMoves) -> (SeqMoves, usize) {
         let ts = i128::from(ts);
         let t_ns = i128::from(t) * NS / ts;
         let tso_ns = i128::from(shift_ticks(r.tso, Some(1_000_000_000)));
-        let start = if r.tso_set {
+        let seen = seq_offset_after(rows, i)
+            .map(|o| i128::from(shift_ticks(Some(o), Some(1_000_000_000))));
+        let start = if let Some(o) = seen {
+            // The browser started a group here without being told (a discontinuity) when its offset moved on.
+            if !r.tso_set && (o - tso_ns).abs() > NS / 1000 {
+                jumps += 1;
+            }
+            t_ns + o
+        } else if r.tso_set {
             let lead = leads.get(&(r.part, r.offset)).copied().unwrap_or(0);
             tso_ns - i128::from(lead) * NS / ts
         } else {
@@ -90,6 +110,22 @@ pub fn seq_layout(rows: &[&IndexRow], leads: &SeqMoves) -> (SeqMoves, usize) {
         moves.insert((r.part, r.offset), i64::try_from(clamped).expect("clamped"));
     }
     (moves, jumps)
+}
+
+/// The `timestampOffset` (seconds) the browser had once it processed the
+/// sequence-mode append `rows[i]`: the one the hook read at the next append
+/// with samples, past the pieces of `rows[i]` cut off after its `moof` (no
+/// `tfdt`) and inits appended on their own. None when that append comes
+/// after the player set the offset again, is not in sequence mode, or there
+/// is none.
+pub fn seq_offset_after(rows: &[&IndexRow], i: usize) -> Option<f64> {
+    let next = rows[i + 1..]
+        .iter()
+        .find(|n| !n.is_init && n.tfdt.is_some())?;
+    (next.seq_mode && !next.tso_set)
+        .then_some(next.tso)
+        .flatten()
+        .filter(|o| o.is_finite())
 }
 
 /// The init rows of a part: its first run of consecutive init rows (an init

@@ -413,3 +413,40 @@ fn the_lift_moves_every_row_and_is_counted_per_track_timescale() {
     assert_eq!(unknown.shift_for(&rows[0], None), 0);
     assert_eq!(unknown.pts(&rows[0]), 500);
 }
+
+/// After a set offset the append lies where the browser's own offset, read at the next append, puts it, whatever
+/// the lead says; past a continuation piece and an init on its own, and not when the player set the offset again.
+#[test]
+fn seq_layout_takes_the_offset_the_browser_reported() {
+    let seq = |offset: u64, tfdt: Option<u64>, tso: f64, tso_set: bool| {
+        let mut r = row(offset, 1, false, tfdt, Some(tso));
+        r.seq_mode = true;
+        r.dur = tfdt.map(|_| 1000);
+        r.tso_set = tso_set;
+        r
+    };
+    let mut init = row(9, 1, true, None, Some(9.96));
+    init.seq_mode = true;
+    let rows = [
+        seq(0, Some(0), 10.0, true), // the browser made the offset 9.96 (a lead of 40 ms) ...
+        seq(1, None, 10.0, false),   // ... a piece of the same append, read before that ...
+        init,                        // ... and an init on its own
+        seq(2, Some(1000), 9.96, false), // the next append sees 9.96
+        seq(3, Some(2000), 12.0, true), // set again: this one's own offset is never seen
+        seq(4, Some(3000), 12.0, true),
+    ];
+    let refs: Vec<&IndexRow> = rows.iter().collect();
+    assert_eq!(seq_offset_after(&refs, 0), Some(9.96));
+    assert_eq!(
+        seq_offset_after(&refs, 3),
+        None,
+        "the player set it before the next one"
+    );
+    assert_eq!(seq_offset_after(&refs, 5), None, "the last append");
+    // The lead says 0 (no trun); the browser said 40 ms: the append is placed by the browser.
+    let (moves, jumps) = seq_layout(&refs, &SeqMoves::new());
+    assert_eq!(moves[&(0, 0)], 9960);
+    assert_eq!(moves[&(0, 2)], 9960, "the next one continues it");
+    assert_eq!(moves[&(0, 3)], 12000 - 2000, "without a report the model");
+    assert_eq!(jumps, 0);
+}
