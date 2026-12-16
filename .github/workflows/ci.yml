@@ -404,6 +404,9 @@ jobs:
       - run: nvim -n -i NONE --headless -u NONE -l .deps/testing.nvim/scripts/testing.lua sheets run --sheet drm-refused --root . --strict
         env:
           LIB_NVIM_DIR: ${{ github.workspace }}/.deps/lib.nvim
+      - run: nvim -n -i NONE --headless -u NONE -l .deps/testing.nvim/scripts/testing.lua sheets run --sheet mse-seq-bframes --root . --strict
+        env:
+          LIB_NVIM_DIR: ${{ github.workspace }}/.deps/lib.nvim
       - run: nvim -n -i NONE --headless -u NONE -l .deps/testing.nvim/scripts/testing.lua sheets run --sheet popup-draft --root . --strict
         env:
           LIB_NVIM_DIR: ${{ github.workspace }}/.deps/lib.nvim

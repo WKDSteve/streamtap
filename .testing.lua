@@ -144,7 +144,7 @@ return {
         ready = { stdout = "^file:", as = "link" },
       },
       -- A real streamtap-sink and a page with an MSE player of the repository's own fixture (tools/sheet-mse.mjs), for
-      -- the sheets that load the extension (mse-capture, drm-refused). The sink listens on 17651 with the fixed token
+      -- the sheets that load the extension (mse-capture, drm-refused, mse-seq-bframes). The sink listens on 17651 with the fixed token
       -- of the sheets; its captures go to the folder of the run.
       ["mse"] = {
         build = { "cargo", "build", "--manifest-path", "desktop/Cargo.toml", "-p", "streamtap-sink", "--locked" },
