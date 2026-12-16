@@ -435,6 +435,10 @@ fn seq_layout_takes_the_offset_the_browser_reported() {
         seq(3, Some(2000), 12.0, true), // set again: this one's own offset is never seen
         seq(4, Some(3000), 12.0, true),
     ];
+    let mut rows = rows;
+    for (n, r) in (1..).zip(rows.iter_mut()) {
+        r.seq = Some(n);
+    }
     let refs: Vec<&IndexRow> = rows.iter().collect();
     assert_eq!(seq_offset_after(&refs, 0), Some(9.96));
     assert_eq!(
@@ -449,4 +453,19 @@ fn seq_layout_takes_the_offset_the_browser_reported() {
     assert_eq!(moves[&(0, 2)], 9960, "the next one continues it");
     assert_eq!(moves[&(0, 3)], 12000 - 2000, "without a report the model");
     assert_eq!(jumps, 0);
+
+    // Appends 4 to 8 are not in the index: the group start of one of them may be in the offset seen.
+    rows[3].seq = Some(9);
+    let refs: Vec<&IndexRow> = rows.iter().collect();
+    assert_eq!(
+        seq_offset_after(&refs, 0),
+        None,
+        "an append missing in between"
+    );
+    // Without counts (an index written by hand) the next row still tells.
+    for r in &mut rows {
+        r.seq = None;
+    }
+    let refs: Vec<&IndexRow> = rows.iter().collect();
+    assert_eq!(seq_offset_after(&refs, 0), Some(9.96));
 }

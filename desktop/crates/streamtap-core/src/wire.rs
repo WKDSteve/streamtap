@@ -191,6 +191,10 @@ pub struct IndexRow {
     #[serde(default)]
     pub ms: Option<u32>,
     pub part: u32,
+    /// The hook's count of the `SourceBuffer`'s appends (`SegmentHeader::seq`): a step of more than one is an append
+    /// not in the index (skipped, refused). None in an index written by hand.
+    #[serde(default)]
+    pub seq: Option<u64>,
     pub offset: u64,
     pub len: u64,
     pub is_init: bool,

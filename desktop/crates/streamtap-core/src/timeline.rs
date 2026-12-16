@@ -117,15 +117,26 @@ pub fn seq_layout(rows: &[&IndexRow], leads: &SeqMoves) -> (SeqMoves, usize) {
 /// with samples, past the pieces of `rows[i]` cut off after its `moof` (no
 /// `tfdt`) and inits appended on their own. None when that append comes
 /// after the player set the offset again, is not in sequence mode, or there
-/// is none.
+/// is none; and when an append in between is not in the index (`seq` steps
+/// by more than one: skipped, refused), whose own group start the offset
+/// may hold.
 pub fn seq_offset_after(rows: &[&IndexRow], i: usize) -> Option<f64> {
-    let next = rows[i + 1..]
-        .iter()
-        .find(|n| !n.is_init && n.tfdt.is_some())?;
-    (next.seq_mode && !next.tso_set)
-        .then_some(next.tso)
-        .flatten()
-        .filter(|o| o.is_finite())
+    let mut prev = rows[i].seq;
+    for n in &rows[i + 1..] {
+        if let (Some(p), Some(s)) = (prev, n.seq) {
+            if s > p.saturating_add(1) {
+                return None;
+            }
+        }
+        prev = n.seq;
+        if !n.is_init && n.tfdt.is_some() {
+            return (n.seq_mode && !n.tso_set)
+                .then_some(n.tso)
+                .flatten()
+                .filter(|o| o.is_finite());
+        }
+    }
+    None
 }
 
 /// The init rows of a part: its first run of consecutive init rows (an init

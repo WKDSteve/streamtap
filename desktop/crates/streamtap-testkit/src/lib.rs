@@ -51,6 +51,7 @@ pub fn row(offset: u64, len: u64, is_init: bool, tfdt: Option<u64>, tso: Option<
         sb: 1,
         ms: Some(1),
         part: 0,
+        seq: None,
         offset,
         len,
         is_init,
