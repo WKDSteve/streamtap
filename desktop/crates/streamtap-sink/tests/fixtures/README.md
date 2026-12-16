@@ -38,3 +38,6 @@ composition offset, but audio decodes first) or 37 ms (`av`). Without the browse
 the next append, the mux overlapped the next fragment with this one ("partial overlap(s) kept"). The same page with
 video only, with and without an edit list, matched the model (Chromium honours the edit list's `media_time`), so it
 is not kept here.
+
+Re-recorded 2026-12-16 with the hook that counts each append in the timescale of its first `traf`'s track (before, a
+`va` append that began with audio carried the video timescale); the test now checks every row.

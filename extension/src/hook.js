@@ -112,10 +112,15 @@
         // or only the auxiliary info pointing at the IVs (CENC without senc).
         if (type === "pssh" || type === "senc" || type === "saiz" || type === "saio") out.encrypted = true;
 
-        if (type === "mdhd" && out.timescale === null) {
+        if (type === "tkhd") {
+          // fullbox(4) + creation + modification (4+4 or 8+8) -> track_ID; the trak's mdhd follows it
+          out._trakId = u32(dv, bodyStart + (u8[bodyStart] === 1 ? 20 : 12));
+        } else if (type === "mdhd") {
           const version = u8[bodyStart];
           // fullbox(4) + creation + modification (4+4 or 8+8) -> timescale
-          out.timescale = u32(dv, bodyStart + (version === 1 ? 20 : 12));
+          const scale = u32(dv, bodyStart + (version === 1 ? 20 : 12));
+          if (out.timescale === null) out.timescale = scale;
+          if (out._trakId !== undefined) (out.trackTs ||= {})[out._trakId] = scale;
         } else if (type === "tfdt") {
           // The first fragment's decode time is the append's start; later
           // fragments (several moofs, or a second track) must not replace it.
@@ -173,6 +178,7 @@
     // an append may begin with another track than the one before it.
     out.track = out._firstTrack ?? null;
     delete out._defaultDuration;
+    delete out._trakId;
     delete out._track;
     delete out._firstTrack;
     delete out.moov;
@@ -468,6 +474,7 @@
     // A WebM init without TimecodeScale means 1 ms, not the previous init's.
     if (kind === "webm") info.timescale = p.timescale || 1000;
     else if (p.timescale) info.timescale = p.timescale;
+    if (kind !== "webm") info.trackTs = p.trackTs || null;
   };
 
   const concat = (a, b) => {
@@ -628,6 +635,7 @@
         // Read from the complete init; the head must not carry the previous
         // rendition's timescale.
         info.timescale = null;
+        info.trackTs = null;
         if (openInitEncrypted(u8, kind)) encryptedHere = true;
       } else {
         info.initBuf = null;
@@ -677,7 +685,10 @@
 
     // WebM Cluster timecodes count in the init's TimecodeScale (1 ms when the
     // init did not say otherwise).
-    const ts = info.timescale ?? (kind === "webm" ? 1000 : null);
+    // An fMP4 append that begins with another track than the init's first one counts its tfdt in that track's
+    // timescale (the init's mdhd by track_ID), not in the first track's.
+    const trackScale = parsed && parsed.track != null && info.trackTs ? info.trackTs[parsed.track] : null;
+    const ts = trackScale || (info.timescale ?? (kind === "webm" ? 1000 : null));
     const tfdtNum = parsed && parsed.tfdt !== null ? Number(parsed.tfdt) : null;
     const rec = {
       sbId: info.id,
@@ -762,6 +773,7 @@
           log(`SourceBuffer #${info.id} changeType ${info.mime} -> ${mime}`);
           info.mime = String(mime);
           info.timescale = null;
+          info.trackTs = null;
           post("changetype", { sbId: info.id, msId: info.msId, mime: info.mime });
         }
         return d.value.call(this, mime);

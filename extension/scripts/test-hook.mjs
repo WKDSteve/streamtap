@@ -131,6 +131,26 @@ sb.appendBuffer(
 );
 check(last().tfdt === 7 && last().track === 2, "an append that begins with the other track says so");
 
+// An append that begins with the second track carries that track's timescale, not the first one's.
+const mdhdOf = (scale) => {
+  const b = Buffer.alloc(24);
+  b.writeUInt32BE(scale, 12);
+  return box("mdhd", b);
+};
+const tkhdOf = (id) => {
+  const b = Buffer.alloc(24); // version 0, flags, ctime, mtime, track_ID, ...
+  b.writeUInt32BE(id, 12);
+  return box("tkhd", b);
+};
+const trakOf = (id, scale) => box("trak", tkhdOf(id), box("mdia", mdhdOf(scale), box("minf", box("avc1"))));
+const initVA = Buffer.concat([box("ftyp", Buffer.from("iso6")), box("moov", trakOf(1, 12800), trakOf(2, 48000))]);
+const sbVA = ms.addSourceBuffer('video/mp4; codecs="avc1.64001f,mp4a.40.2"');
+sbVA.appendBuffer(ab(initVA));
+sbVA.appendBuffer(ab(Buffer.concat([box("moof", box("traf", tfhd(1), tfdt(12800))), box("mdat", Buffer.from("x"))])));
+check(last().track === 1 && last().timescale === 12800 && last().startSec === 1, "a video-first append has the video timescale");
+sbVA.appendBuffer(ab(Buffer.concat([box("moof", box("traf", tfhd(2), tfdt(192384))), box("mdat", Buffer.from("x"))])));
+check(last().track === 2 && last().timescale === 48000 && last().startSec === 4.008, "an audio-first append has the audio timescale");
+
 // Above 2^53 the tfdt goes as an exact decimal string.
 sb.appendBuffer(ab(media("18446744073709551615", 1)));
 check(last().tfdt === "18446744073709551615", "a 64-bit tfdt stays exact as a string");

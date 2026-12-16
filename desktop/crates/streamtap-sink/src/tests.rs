@@ -2587,15 +2587,12 @@ fn sequence_mode_follows_the_offset_the_browser_reported() {
         let moves = &layouts[&1];
         // The browser's offset after a fragment is where that fragment lies (each appends one fragment).
         let ts = media[0].timescale.expect("timescale");
-        let track = media[0].track;
         for (i, (r, tso)) in media.iter().zip(&truth).enumerate() {
-            // An append that begins with the other track carries the first track's timescale (the hook reads one per
-            // init), so its tfdt cannot be checked here.
-            if r.track != track {
-                continue;
-            }
+            // Each row counts in the timescale of the track its first `traf` belongs to, also one that begins with
+            // the other track.
+            let row_ts = r.timescale.expect("row timescale");
             #[allow(clippy::cast_possible_truncation)]
-            let want = (tso * f64::from(ts)).round() as i64;
+            let want = (tso * f64::from(row_ts)).round() as i64;
             assert_eq!(moves[&(0, r.offset)], want, "{name}: fragment {i}");
         }
         let init = fs::read(cap.join("sb1.p0.bin")).expect("part");
