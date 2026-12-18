@@ -406,6 +406,8 @@ class Pins(unittest.TestCase):
     def test_the_real_pins_name_their_tags(self):
         for name, text in real().items():
             for repo, _path, _ref, rest in check.action_pins(text):
+                if repo.startswith("./"):
+                    continue  # a local action is this repository's own file: nothing to pin
                 self.assertIsNotNone(check.tag_of(rest), f"{name}: {repo} has no tag comment")
 
 
