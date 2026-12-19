@@ -1,0 +1,39 @@
+// Biome checks one thing here: that the CSS of the app's page (desktop/crates/streamtap-app/ui) and of the extension's
+// popup uses only features of its browser target (`.mwgrc` of the root: Baseline "widely" available; extension/.mwgrc:
+// Baseline 2023). tools/page-check/lint/baseline.check.mjs keeps both the same. Code inside `@supports` is not checked:
+// that is the feature detection a newer feature needs. Formatting and every other rule stay off.
+//
+//   pnpm --dir tools/page-check lint:css        (biome lint, then lint/baseline.check.mjs)
+{
+  "vcs": { "enabled": false },
+  "files": {
+    "includes": ["desktop/crates/streamtap-app/ui/**/*.css", "extension/popup/**/*.css"]
+  },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "none",
+      "suspicious": {
+        "useBaseline": {
+          "level": "error",
+          "options": { "available": "widely" }
+        }
+      }
+    }
+  },
+  "overrides": [
+    {
+      // The popup runs in Chrome 116 and Firefox 128: Baseline 2023 (extension/.mwgrc).
+      "includes": ["extension/popup/**/*.css"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "useBaseline": { "level": "error", "options": { "available": 2023 } }
+          }
+        }
+      }
+    }
+  ]
+}

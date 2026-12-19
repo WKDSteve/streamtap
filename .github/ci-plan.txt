@@ -11,7 +11,7 @@ rust = @common,desktop,extension,scripts
 # The extension's own tests, and the drivers of desktop/scripts and the app's UI they share.
 extension = @common,extension,desktop/scripts,desktop/crates/streamtap-app/ui
 # The app's page and the extension's popup in Chrome, and the sheet of the buttons.
-page = @common,desktop/crates/streamtap-app/ui,extension,assets,TESTS,.testing.lua
+page = @common,desktop/crates/streamtap-app/ui,extension,assets,TESTS,.testing.lua,biome.jsonc,.mwgrc
 # The extension in Chromium against a sink built here.
 extension-sheet = @common,desktop,extension,assets,TESTS,.testing.lua
 # The install, uninstall and release scripts against stand-ins.

@@ -26,7 +26,7 @@ body {
 
 h1, h2 { margin: 0; line-height: 1.2; }
 /* A heading breaks into lines of about one length (Baseline widely available since 2026-11-13, web-features 3.47). */
-h1, h2, h3 { text-wrap: balance; }
+@supports (text-wrap: balance) { h1, h2, h3 { text-wrap: balance; } }
 /* Figures keep one width, so a growing size or duration does not jiggle. */
 .meta, .card table, .count, #sink-text, .facts { font-variant-numeric: tabular-nums; }
 h1 { font-size: 1.125rem; }
@@ -244,7 +244,9 @@ ul.plain { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .hint.bad { color: var(--bad); }
 /* Phones: the command to copy and the pairing code. A QR code is dark on light whatever the theme: a scanner
    may not read an inverted one. Both come from the palette's fixed accent steps. */
-.cmd { flex: 1 1 24ch; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); overflow-wrap: anywhere; user-select: all; }
+.cmd { flex: 1 1 24ch; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); overflow-wrap: anywhere; }
+/* One click selects the whole command; Safari knows only the prefixed name, so the declaration is feature-detected. */
+@supports (user-select: all) { .cmd { user-select: all; } }
 .pairing { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; margin-top: 10px; }
 .pairing[hidden] { display: none; }
 .pairing-text { flex: 1 1 28ch; }

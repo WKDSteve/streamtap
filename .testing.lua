@@ -105,6 +105,7 @@ local steps = {
     run = { pnpm, "--dir", "tools/page-check", "install", "--frozen-lockfile", "--prefer-offline" },
     timeout = "10m",
   },
+  ["page-lint-css"] = { run = { pnpm, "--dir", "tools/page-check", "lint:css" }, timeout = "5m" },
   ["page-check"] = { run = { "node", "tools/page-check.mjs", "tools/page-check/node_modules" }, timeout = "10m" },
   -- the sheets of the job page, by name: the extension sheets need Playwright's full Chromium (job extension-sheet),
   -- host-no-app registers a native messaging host, and the desktop sheets need a window
@@ -123,7 +124,7 @@ return {
     profiles = {
       quick = quick,
       full = { "quick", "clippy", "test" },
-      browser = { "page-install", "page-check", "sheets" },
+      browser = { "page-install", "page-lint-css", "page-check", "sheets" },
     },
     steps = steps,
   },
