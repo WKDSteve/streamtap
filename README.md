@@ -195,7 +195,9 @@ generated with ffmpeg, VP9 in fragmented MP4) with the track id the hook read;
 checks that the extension refuses it (red badge, the popup says DRM, the sink
 gets nothing of that tab); `mse-seq-bframes` plays H.264 with B-frames and AAC
 in sequence mode with a set `timestampOffset` and checks that the sink keeps the
-offset the browser set itself, which the mux lays the appends out by.
+offset the browser set itself, which the mux lays the appends out by; its last
+step muxes that capture and reads the MP4 with ffprobe (no partial overlap kept,
+audio PTS strictly rising, no video PTS twice; needs ffmpeg on the PATH).
 Branded Chrome refuses an unpacked extension, so CI runs that sheet in the job
 `extension-sheet` on Linux. The release and the rolling build stay on the
 author's self-hosted Windows runner (`tools/check-workflows.py` keeps CI off it).

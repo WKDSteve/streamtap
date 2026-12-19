@@ -360,6 +360,13 @@ jobs:
       - run: pnpm --dir tools/page-check install --frozen-lockfile
       # playwright-core of tools/page-check installs the Chromium of its own version, with the libraries it needs
       - run: tools/page-check/node_modules/.bin/playwright-core install --with-deps chromium
+      # ffprobe for the last step of mse-seq-bframes (the mux of the run's own capture); the same local action as the job
+      # above, whose attempts leave a stalled mirror for the next one
+      - name: ffmpeg
+        timeout-minutes: 17
+        uses: ./.github/actions/apt-install
+        with:
+          packages: ffmpeg
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: desktop

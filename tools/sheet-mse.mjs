@@ -24,10 +24,13 @@
 //                   extension) and writes what it tapped as a recording of the extension's file target:
 //                   <run>/seq-bframes-va.streamtap and the truth beside it, the fixtures of
 //                   desktop/crates/streamtap-sink/tests/fixtures (its README says how they were made)
+//   GET /seq-mux    muxes the run's capture of /seq-va with `streamtap-sink mux` and judges the MP4 with ffprobe (JSON, see
+//                   `muxVerdict`): the sink reported no partial overlap, the audio PTS rise strictly, the video PTS
+//                   hold no value twice. Without ffprobe it answers `{ "verdict": "skip" }`, with the reason.
 // /index and /drm-state answer any origin: the sheet drm-refused reads them from the extension's own page.
 // The sink listens on the fixed port SINK_PORT with the fixed token SINK_TOKEN: the sheet stores both in the
 // extension (as the popup does), and a loopback sink of a test run guards nothing worth a secret.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -229,6 +232,47 @@ function indexLines() {
   return lines.filter(Boolean).join('\n');
 }
 
+// The verdict on the mux of the capture of /seq-va: `streamtap-sink mux` on the one session folder of the run, then
+// ffprobe on the MP4 (the packets' pts_time, in the order of the file). A B-frame video has PTS out of order in the
+// decoding order, so only a repeated value is wrong there; audio has none out of order. `checks` names each rule.
+function muxVerdict() {
+  const have = (tool) => {
+    const r = spawnSync(tool, ['-version'], { encoding: 'utf8' });
+    return !r.error && r.status === 0;
+  };
+  if (!have('ffprobe')) return { verdict: 'skip', why: 'ffprobe is not on the PATH' };
+  const sessions = readdirSync(captures, { withFileTypes: true }).filter(
+    (d) => d.isDirectory() && existsSync(join(captures, d.name, 'index.jsonl')),
+  );
+  if (sessions.length !== 1) return { verdict: 'red', why: `${sessions.length} captures in the run, not one` };
+  const out = join(run, 'seq-va-mux.mp4');
+  const muxed = spawnSync(exe, ['mux', join(captures, sessions[0].name), '--out', out, '--verbose'], {
+    encoding: 'utf8',
+    timeout: 120000,
+  });
+  const checks = [{ ok: muxed.status === 0, what: `the mux ended with exit ${muxed.status}` }];
+  const partial = [...(muxed.stderr ?? '').matchAll(/(\d+) partial overlap\(s\) kept/g)].reduce((n, m) => n + Number(m[1]), 0);
+  checks.push({ ok: partial === 0, what: `the sink kept ${partial} partial overlap(s)` });
+  const times = (select) => {
+    const r = spawnSync('ffprobe', ['-v', 'error', '-select_streams', select, '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', out], {
+      encoding: 'utf8',
+      timeout: 60000,
+    });
+    return r.status === 0 ? r.stdout.split(/\r?\n/).map(Number.parseFloat).filter(Number.isFinite) : null;
+  };
+  const audio = times('a:0');
+  const video = times('v:0');
+  checks.push({ ok: !!audio && audio.length > 1, what: `ffprobe reads ${audio?.length ?? 0} audio packets` });
+  checks.push({ ok: !!video && video.length > 1, what: `ffprobe reads ${video?.length ?? 0} video packets` });
+  if (audio && audio.length > 1) {
+    checks.push({ ok: audio.every((t, i) => i === 0 || t > audio[i - 1]), what: 'the audio PTS rise strictly' });
+  }
+  if (video && video.length > 1) {
+    checks.push({ ok: new Set(video).size === video.length, what: 'the video PTS hold no value twice' });
+  }
+  return { verdict: checks.every((c) => c.ok) ? 'green' : 'red', checks };
+}
+
 const sink = spawn(exe, ['serve', '--token-stdin', '--port', String(SINK_PORT), '--out', captures], {
   stdio: ['pipe', 'pipe', 'inherit'],
 });
@@ -300,6 +344,9 @@ const server = createServer((req, res) => {
       }
       res.end();
     });
+  } else if (req.url === '/seq-mux') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
+    res.end(JSON.stringify(muxVerdict()));
   } else if (seqRoute(req.url, '-truth')) {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' });
     res.end(JSON.stringify(seqTruth[seqRoute(req.url, '-truth')]));

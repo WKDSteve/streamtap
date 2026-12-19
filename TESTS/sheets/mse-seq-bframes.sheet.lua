@@ -4,7 +4,9 @@
 -- out). The mux lays such appends out by the offset the browser had after each of them (seq_layout), which the hook
 -- reads at the next append: the sink must have that offset in every index row, as the page saw it in the browser
 -- (/seq-va-truth). The mux of such a capture is checked on a recording of the same page
--- (desktop/crates/streamtap-sink/tests/fixtures, test sequence_mode_follows_the_offset_the_browser_reported). Like
+-- (desktop/crates/streamtap-sink/tests/fixtures, test sequence_mode_follows_the_offset_the_browser_reported); the last
+-- step muxes this run's own capture and reads the MP4 with ffprobe (monotone audio PTS, no repeated video PTS, no
+-- partial overlap kept), which needs ffmpeg on the PATH (the job extension-sheet installs it). Like
 -- mse-capture it needs Playwright's full Chromium: CI runs it in the job `extension-sheet` on a hosted Linux VM.
 --   testing sheets run --sheet mse-seq-bframes
 local ROWS = "fetch('/index').then((r) => r.text())"
@@ -54,6 +56,15 @@ return {
         .. ".then(([rows, truth]) => [1, 3, 4].every((i) => Math.abs(rows[i].tso - truth[i - 1].tsoAfter) < 1e-9)"
         .. " && truth[2].tsoAfter !== 12)",
       note = "the others carry the offset the browser had after the append before, not the one the player set",
+    },
+    {
+      -- tools/sheet-mse.mjs muxes the run's capture (streamtap-sink mux) and reads the MP4 with ffprobe. Without
+      -- ffprobe the step fails with "n/a ..." (a browser step has no skip of its own): CI installs ffmpeg for it.
+      expect = "fetch('/seq-mux').then((r) => r.json()).then((v) => {"
+        .. " if (v.verdict === 'skip') throw new Error('n/a  ' + v.why);"
+        .. " if (v.verdict !== 'green') throw new Error(JSON.stringify(v.checks ?? v.why));"
+        .. " return true; })",
+      note = "the muxed capture: no partial overlap kept, audio PTS strictly rising, no video PTS twice (ffprobe)",
     },
   },
 }
