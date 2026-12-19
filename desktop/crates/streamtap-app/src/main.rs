@@ -11,6 +11,7 @@ mod check_start;
 mod config;
 mod config_access;
 mod hub;
+mod install;
 mod jobs;
 mod pairings;
 mod paths;
@@ -753,6 +754,10 @@ fn app_dirs(
 }
 
 fn main() -> ExitCode {
+    // Step 1 of `install`: the files only (the entries and the `install` subcommand follow).
+    if std::env::args().nth(1).as_deref() == Some("install-files") {
+        return install::run(std::env::args().skip(2));
+    }
     // What the entry in Settings > Apps runs: the app removes its install and never opens its window.
     #[cfg(windows)]
     if std::env::args().skip(1).any(|arg| arg == "--uninstall") {
