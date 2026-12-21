@@ -4,7 +4,7 @@ return {
   id = "streamtap.handtest-mux",
   feature = "streamtap.mux",
   title = "streamtap: Mux makes one file of a capture with ffmpeg -c copy, also after seeks, and opens it",
-  task = "streamtap/abnahme-hand-blaetter-der-feature-luecken-install-pairing",
+  task = "streamtap/abnahme-runde-streamtap-in-der-echten-app-im-browser-und-an",
   engine = "manual",
   steps = {
     { ask = "Mux on a finished capture: it says muxing, then muxed, without re-encoding (fast)?" },

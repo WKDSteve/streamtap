@@ -4,7 +4,7 @@ return {
   id = "streamtap.handtest-install",
   feature = "streamtap.install",
   title = "streamtap: install from the release zip for the user, start it from the Start menu, uninstall",
-  task = "streamtap/abnahme-hand-blaetter-der-feature-luecken-install-pairing",
+  task = "streamtap/abnahme-runde-streamtap-in-der-echten-app-im-browser-und-an",
   engine = "manual",
   steps = {
     { ask = "The install script of the release zip installs for this user only, without asking for admin rights?" },

@@ -5,7 +5,7 @@ return {
   id = "streamtap.handtest-pairing",
   feature = "streamtap.pairing",
   title = "streamtap: Connect browser registers Chrome, Edge or Brave once, and a pairing is approved in the app",
-  task = "streamtap/abnahme-hand-blaetter-der-feature-luecken-install-pairing",
+  task = "streamtap/abnahme-runde-streamtap-in-der-echten-app-im-browser-und-an",
   engine = "manual",
   steps = {
     { ask = "Connect browser: Register for Chrome (or Edge, Brave) says registered, without copying anything?" },

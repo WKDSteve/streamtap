@@ -20,7 +20,7 @@ return {
   id = "streamtap.drm-refused",
   feature = "streamtap.drm",
   title = "streamtap: a page with EME is refused: red badge, DRM in the popup, nothing of it reaches the sink",
-  task = "streamtap/drm-badge-mit-echter-drm-quelle-im-browser-pruefen",
+  task = "streamtap/abnahme-runde-streamtap-in-der-echten-app-im-browser-und-an",
   engine = "browser",
   app = "mse",
   extension = "extension",
