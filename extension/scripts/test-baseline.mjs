@@ -12,9 +12,11 @@
 // and its fallback gets a test of its own that is red without it. The test also checks its own detectors against a
 // sample with and a sample without each feature, so a broken pattern cannot pass silently.
 //
-// The list: web-features 3.47.0 (npm), every feature of kind "feature" with baseline_low_date <= 2023-12-31 and
-// support.chrome > 116. That gave exactly these twelve; Firefox 128 has all of them (they are Baseline 2023, so
-// Firefox had them by the end of 2023). Features newer than Baseline 2023 are outside the target altogether.
+// Two lists. FEATURES: the twelve of Baseline 2023 (web-features 3.47.0, baseline_low_date <= 2023-12-31) that Chrome
+// got only in 117-120; Firefox 128 has all of them. NEWER: common features beyond the target altogether (Chrome > 116
+// or Firefox > 128, or not in one of them at all). Every feature that is newer in that sense is in baseline-newer.json
+// (written by gen-baseline-newer.mjs); only the common ones have a detector here, the rest still rests on the review.
+// The mark "baseline-guard: <id>" takes any id of either list.
 // Usage: node extension/scripts/test-baseline.mjs   (exit 0 when all checks pass)
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -226,7 +228,54 @@ const FEATURES = [
     no: "try { go(new URL(text)); } catch { /* not a URL */ }",
   },
 ];
-const IDS = new Set(FEATURES.map((f) => f.id));
+// ---- newer than the target ------------------------------------------------------------------------------------------
+// Names that are common in other code too (union, intersection, difference of Set) have no detector: they would fire
+// on any object with such a method.
+
+/** @param {string} id @param {string} kinds space separated @param {RegExp} re @param {string} yes @param {string} no */
+const rule = (id, kinds, re, yes, no) => ({ id, kinds: kinds.split(" "), re, yes, no });
+
+const NEWER = [
+  rule("array-group", "js", /\b(Object|Map)\s*\.\s*groupBy\b/g, "Object.groupBy(tabs, (t) => t.url);", "tabs.reduce(group, {});"),
+  rule("array-fromasync", "js", /\bArray\s*\.\s*fromAsync\b/g, "await Array.fromAsync(stream);", "Array.from(list);"),
+  rule("promise-withresolvers", "js", /\bPromise\s*\.\s*withResolvers\b/g, "const d = Promise.withResolvers();", "new Promise((resolve) => resolve());"),
+  rule("promise-try", "js", /\bPromise\s*\.\s*try\s*\(/g, "Promise.try(load);", "Promise.resolve().then(load);"),
+  rule("set-methods", "js", /\.\s*(isSubsetOf|isSupersetOf|isDisjointFrom|symmetricDifference)\s*\(/g, "a.isSubsetOf(b);", "a.has(b);"),
+  rule("iterator-methods", "js", /\bIterator\s*\.\s*from\b/g, "Iterator.from(it).map(f);", "Array.from(it).map(f);"),
+  rule("regexp-escape", "js", /\bRegExp\s*\.\s*escape\b/g, "RegExp.escape(text);", "escapeRegExp(text);"),
+  rule("float16array", "js", /\bFloat16Array\b/g, "new Float16Array(4);", "new Float32Array(4);"),
+  rule("math-sum-precise", "js", /\bMath\s*\.\s*sumPrecise\b/g, "Math.sumPrecise(values);", "Math.max(...values);"),
+  rule("is-error", "js", /\bError\s*\.\s*isError\b/g, "Error.isError(e);", "e instanceof Error;"),
+  rule("uint8array-base64-hex", "js", /\.\s*(toBase64|fromBase64|setFromBase64|toHex|fromHex|setFromHex)\s*\(/g, "bytes.toBase64();", "btoa(text);"),
+  rule("temporal", "js", /\bTemporal\s*\./g, "Temporal.Now.instant();", "Date.now();"),
+  rule("explicit-resource-management", "js", /\bSymbol\s*\.\s*(asyncDispose|dispose)\b|\bawait\s+using\s+[\w$]+\s*=/g, "await using file = open();", "const using = 1;"),
+  rule("getorinsert", "js", /\.\s*getOrInsert(Computed)?\s*\(/g, "map.getOrInsert(key, []);", "map.get(key);"),
+  rule("scheduler", "js", /\bscheduler\s*\.\s*(yield|postTask)\b/g, "await scheduler.yield();", "await new Promise(queueMicrotask);"),
+  rule("closewatcher", "js", /\bCloseWatcher\b/g, "new CloseWatcher();", "dialog.close();"),
+  rule("move-before", "js", /\.\s*moveBefore\s*\(/g, "list.moveBefore(row, null);", "list.insertBefore(row, null);"),
+  rule("sanitizer", "js", /\.\s*setHTML\s*\(|\bnew\s+Sanitizer\b/g, "el.setHTML(text);", "el.textContent = text;"),
+  rule("document-picture-in-picture", "js", /\bdocumentPictureInPicture\b/g, "documentPictureInPicture.requestWindow();", "video.requestPictureInPicture();"),
+  rule("view-transitions", "css js", /\bstartViewTransition\b|::view-transition|\bview-transition-name\s*:/g, "document.startViewTransition(render);", "render();"),
+  rule("highlight", "css js", /\bCSS\s*\.\s*highlights\b|::highlight\(/g, "::highlight(found) { color: red; }", "mark { color: red; }"),
+  rule("light-dark", "css js", /\blight-dark\(/g, ".a { color: light-dark(black, white); }", ".a { color: black; }"),
+  rule("starting-style", "css", /@starting-style\b/g, "@starting-style { .a { opacity: 0; } }", ".a { opacity: 0; }"),
+  rule("transition-behavior", "css", /transition-behavior\s*:|\ballow-discrete\b/g, ".a { transition: display 1s allow-discrete; }", ".a { transition: opacity 1s; }"),
+  rule("anchor-positioning", "css", /(?<![\w-])(anchor-name|position-anchor|position-area|position-try(-fallbacks)?)\s*:|(?<![\w-])anchor(-size)?\(/g, ".a { position-anchor: --x; }", ".a { position: absolute; }"),
+  rule("scope", "css", /@scope\b/g, "@scope (.a) { p { color: red; } }", ".a p { color: red; }"),
+  rule("field-sizing", "css", /(?<![\w-])field-sizing\s*:/g, "textarea { field-sizing: content; }", "textarea { box-sizing: content-box; }"),
+  rule("interpolate-size", "css", /(?<![\w-])interpolate-size\s*:/g, ":root { interpolate-size: allow-keywords; }", ".a { height: auto; }"),
+  rule("calc-size", "css", /\bcalc-size\(/g, ".a { height: calc-size(auto, size); }", ".a { height: calc(100% - 1px); }"),
+  rule("text-wrap-pretty", "css", /text-wrap(-style)?\s*:\s*pretty\b/g, "p { text-wrap: pretty; }", "h1 { text-wrap: balance; }"),
+  rule("relative-color", "css js", /\b(rgb|hsl|hwb|lab|lch|oklab|oklch|color)\(\s*from\s/g, ".a { color: rgb(from red r g b / 50%); }", ".a { color: rgb(0 0 0 / 50%); }"),
+  rule("open-pseudo", "css", /:open(?![\w-])/g, "details:open { color: red; }", "details[open] { color: red; }"),
+  rule("details-name", "html", /<details\b[^>]*\sname\s*=/g, '<details name="faq"></details>', "<details open></details>"),
+  rule("dialog-closedby", "html js", /\bclosedby\s*=|\.\s*closedBy\b/g, '<dialog closedby="any"></dialog>', "<dialog></dialog>"),
+  rule("invoker-commands", "html js", /\b(commandfor|commandForElement)\b/g, '<button commandfor="d" command="close">x</button>', '<button popovertarget="d">x</button>'),
+];
+
+const ALL = [...FEATURES, ...NEWER];
+const LIST = JSON.parse(readFileSync(new URL("baseline-newer.json", import.meta.url), "utf8"));
+const IDS = new Set([...ALL.map((f) => f.id), ...Object.keys(LIST.features)]);
 
 /** @returns {number[]} offsets of every use of `f` in `text` */
 const findAll = (f, text) => (f.find ? f.find(text) : [...text.matchAll(f.re)].map((m) => m.index));
@@ -235,7 +284,15 @@ const findAll = (f, text) => (f.find ? f.find(text) : [...text.matchAll(f.re)].m
 {
   check(FEATURES.length === 12, "twelve features of Baseline 2023 that Chrome got only in 117-120");
   check(FEATURES.every((f) => f.chrome >= 117 && f.chrome <= 120), "every one of them needs Chrome 117-120");
-  for (const f of FEATURES) {
+  check(LIST.minimum.chrome === 116 && LIST.minimum.firefox === 128, `baseline-newer.json is for Chrome 116 and Firefox 128 (${LIST.source})`);
+  check(new Set(ALL.map((f) => f.id)).size === ALL.length, "no feature has two detectors");
+  // a detector for a feature the minimums already have would only cry wolf
+  const missing = NEWER.filter((f) => !(f.id in LIST.features)).map((f) => f.id);
+  check(missing.length === 0, `every detector of NEWER is for a feature of baseline-newer.json ${missing.join(" ")}`);
+  const listed = (id, chrome) => LIST.features[id]?.[0] === chrome;
+  const off = FEATURES.filter((f) => !listed(f.id, f.chrome)).map((f) => f.id);
+  check(off.length === 0, `the twelve are in the list with the same Chrome version ${off.join(" ")}`);
+  for (const f of ALL) {
     const strip = f.kinds.includes("css") ? stripCss : f.kinds.includes("html") ? stripHtml : stripJs;
     check(findAll(f, strip(f.yes)).length > 0, `${f.id}: found in "${f.yes}"`);
     check(findAll(f, strip(f.no)).length === 0, `${f.id}: not found in "${f.no}"`);
@@ -284,20 +341,20 @@ for (const path of shipped) {
   const name = relative(root, path);
   for (const m of raw.matchAll(MARK)) check(IDS.has(m[1]), `${name}:${lineOf(m.index)}: baseline-guard names a known feature (${m[1]})`);
   const texts = textsOf(path, raw);
-  for (const f of FEATURES) {
+  for (const f of ALL) {
     for (const kind of f.kinds) {
       if (!texts[kind]) continue;
       for (const at of findAll(f, texts[kind])) {
         const ln = lineOf(at);
         const near = `${lines[ln - 2] || ""}\n${lines[ln - 1]}`;
         if ([...near.matchAll(MARK)].some((m) => m[1] === f.id)) marked += 1;
-        else unmarked.push(`${name}:${ln}: ${f.id} (Chrome ${f.chrome}) without feature detection, fallback or polyfill`);
+        else unmarked.push(`${name}:${ln}: ${f.id} (Chrome ${LIST.features[f.id]?.[0]}, Firefox ${LIST.features[f.id]?.[1]}) without feature detection, fallback or polyfill`);
       }
     }
   }
 }
 for (const u of unmarked) check(false, u);
-check(unmarked.length === 0, `no feature of Chrome 117-120 unguarded in the extension (${marked} guarded use${marked === 1 ? "" : "s"})`);
+check(unmarked.length === 0, `no feature newer than Chrome 116 / Firefox 128 unguarded in the extension (${marked} guarded use${marked === 1 ? "" : "s"})`);
 
 if (failures.length) {
   console.log(`\n${failures.length} check(s) failed`);

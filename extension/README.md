@@ -249,9 +249,12 @@ In the Chrome build the service worker and the pairing stay as above; the source
   sink needed): `node ../desktop/scripts/test-sink-link.mjs` without
   arguments.
 - Check that no feature of Baseline 2023 that Chrome got only in 117-120
-  (nesting, `URL.canParse`, `subgrid`, ...) is used without feature
-  detection or a shipped polyfill, so Chrome 116 keeps working:
-  `node scripts/test-baseline.mjs`.
+  (nesting, `URL.canParse`, `subgrid`, ...) and no common feature newer than
+  Chrome 116 / Firefox 128 (`Object.groupBy`, `light-dark()`, ...) is used
+  without feature detection or a shipped polyfill, so Chrome 116 keeps working:
+  `node scripts/test-baseline.mjs`. All such newer features are listed in
+  `scripts/baseline-newer.json`; `gen-baseline-newer.mjs` rewrites it from the
+  `web-features` package.
 
 ## Result of the first live run (2026-10-30)
 
