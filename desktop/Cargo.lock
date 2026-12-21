@@ -130,6 +130,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "appkit-install"
+version = "0.0.0"
+source = "git+https://github.com/WKDSteve/appkit?tag=v0.114.0#3e0e19e6c3a5fc5330a888a4a288adf1854c50bf"
+
+[[package]]
 name = "appkit-uninstall"
 version = "0.0.0"
 source = "git+https://github.com/WKDSteve/appkit?tag=v0.114.0#3e0e19e6c3a5fc5330a888a4a288adf1854c50bf"
@@ -3569,7 +3574,9 @@ name = "streamtap-app"
 version = "0.1.0"
 dependencies = [
  "appkit-core",
+ "appkit-install",
  "appkit-uninstall",
+ "dirs",
  "open",
  "qrcode",
  "serde",

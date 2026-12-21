@@ -41,6 +41,10 @@ windows-permissions = "0.2"
 # process, no PowerShell and no console window (src/uninstall.rs). The Windows calls live in the crate (MIT, no
 # dependency of its own), by tag like the sink's appkit crates; Cargo.lock pins the commit.
 appkit-uninstall = { git = "https://github.com/WKDSteve/appkit", tag = "v0.114.0" }
+# `streamtap-app install` (src/install.rs): its counterpart, the same kit and tag.
+appkit-install = { git = "https://github.com/WKDSteve/appkit", tag = "v0.114.0" }
+# The known folders of the current user (the Start menu, a moved desktop), already in the tree through tauri.
+dirs = "7"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

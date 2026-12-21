@@ -534,6 +534,14 @@ redirects `%APPDATA%`, `%LOCALAPPDATA%` and `HKCU`, and everything would land on
 refuse when `CLAUDECODE` is set and when the session is elevated (`-AllowElevated` for a build
 machine); `-BuildOnly` builds anywhere.
 
+The program can also install itself, without a script: `bin\streamtap-app.exe install` from the
+unpacked release (`src/install.rs`, appkit's `appkit-install`) puts the same files, the Start menu
+shortcut, with `--desktop-shortcut` a desktop one, and the *Settings > Apps* entry in place, all or
+nothing. It takes `--payload`, `--install-dir`, `--start-menu-dir`, `--desktop-dir` and
+`--registry-root`, and the `STREAMTAP_*` variables named below, and it refuses in a Claude session.
+It does not yet refuse a running app or an elevated session, so `install.ps1` stays the installer the
+pages name.
+
 | What | Where | `uninstall.ps1` |
 |---|---|---|
 | `streamtap-app.exe`, `streamtap-sink.exe`, `streamtap-host.exe` | `%LOCALAPPDATA%\streamtap\bin` | removed (also from the root, where the earlier layout had them); `bin` only when empty |

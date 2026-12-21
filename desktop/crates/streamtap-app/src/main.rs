@@ -754,8 +754,8 @@ fn app_dirs(
 }
 
 fn main() -> ExitCode {
-    // Step 1 of `install`: the files only (the entries and the `install` subcommand follow).
-    if std::env::args().nth(1).as_deref() == Some("install-files") {
+    // `install`: the app puts its release in place (files, shortcuts, Settings > Apps entry).
+    if std::env::args().nth(1).as_deref() == Some("install") {
         return install::run(std::env::args().skip(2));
     }
     // What the entry in Settings > Apps runs: the app removes its install and never opens its window.
