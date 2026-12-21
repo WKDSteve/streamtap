@@ -1004,9 +1004,7 @@ of stdin before the other flags are checked) and by the end-to-end tests,
 which start the real sink with `--token-stdin` and send it a `hello` with the
 token.
 
-Linux and macOS: the project is Windows-only for now and has no Linux CI. Two
-advisories only exist in Tauri's Linux backend (GTK3): RUSTSEC-2024-0370
-(`proc-macro-error`, unmaintained, build-time) and RUSTSEC-2024-0429 (`glib`
-unsoundness). `cargo deny` never sees them (Windows graph); `cargo audit`
-scans the whole `Cargo.lock` and ignores them in `.cargo/audit.toml`. A Linux
-build needs a decision first (newer Tauri/GTK4 backend), not the ignore.
+Linux and macOS: the project is Windows-only for now and has no Linux CI.
+`cargo deny` checks the Windows graph only (`targets` in `deny.toml`);
+`cargo audit` scans the whole `Cargo.lock`, the Linux backend of Tauri
+included, and needs no ignore. A Linux build needs a decision first.
