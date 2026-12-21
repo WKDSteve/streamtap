@@ -319,6 +319,16 @@ mod tests {
             }
             out
         }
+        /// Complete frames written so far. A frame that is still being written does not count.
+        fn frames(&self) -> usize {
+            let data = self.0.lock().unwrap().clone();
+            let mut r = Cursor::new(data);
+            let mut n = 0;
+            while let Ok(Some(_)) = read_frame(&mut r, MAX_TO_EXTENSION) {
+                n += 1;
+            }
+            n
+        }
     }
 
     fn frame(json: &str) -> Vec<u8> {
@@ -414,15 +424,28 @@ mod tests {
 
     /// Runs the host against a fake app on a real loopback socket. The fake
     /// app reads the lines the host sends and answers with `reply` after the
-    /// hello.
-    fn with_fake_app(input: Vec<u8>, reply: &'static [u8]) -> (u8, Buf, Vec<String>) {
-        /// The browser keeps the pipe open a while before it closes it.
-        struct Lingering(Cursor<Vec<u8>>);
+    /// hello. The pipe closes once the extension got `expected` messages (or after `LINGER`, so a missing one fails
+    /// the caller's assertion instead of hanging).
+    fn with_fake_app(
+        input: Vec<u8>,
+        reply: &'static [u8],
+        expected: usize,
+    ) -> (u8, Buf, Vec<String>) {
+        const LINGER: Duration = Duration::from_secs(10);
+        /// The browser keeps the pipe open until it has what it waits for, then closes it.
+        struct Lingering {
+            input: Cursor<Vec<u8>>,
+            out: Buf,
+            expected: usize,
+        }
         impl Read for Lingering {
             fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-                let n = self.0.read(b)?;
+                let n = self.input.read(b)?;
                 if n == 0 {
-                    std::thread::sleep(Duration::from_millis(300));
+                    let deadline = Instant::now() + LINGER;
+                    while self.out.frames() < self.expected && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                 }
                 Ok(n)
             }
@@ -444,7 +467,11 @@ mod tests {
         let out = Buf::default();
         let code = run(
             Some(ALLOWED_ORIGIN),
-            Lingering(Cursor::new(input)),
+            Lingering {
+                input: Cursor::new(input),
+                out: out.clone(),
+                expected,
+            },
             out.clone(),
             move || TcpStream::connect(("127.0.0.1", port)),
             || {},
@@ -458,7 +485,7 @@ mod tests {
         let mut input = frame(HELLO);
         input.extend(frame(r#"{"t":"ping","v":1}"#));
         let reply = b"{\"t\":\"state\",\"v\":1,\"pairing\":\"pending\"}\n{\"t\":\"tap\",\"v\":1,\"tab\":3,\"on\":true}\n";
-        let (code, out, got) = with_fake_app(input, reply);
+        let (code, out, got) = with_fake_app(input, reply, 2);
         assert_eq!(code, 0);
         assert_eq!(got.len(), 2);
         let BridgeMsg::Hello {
@@ -483,8 +510,7 @@ mod tests {
 
     #[test]
     fn an_invalid_answer_from_the_app_is_not_passed_on() {
-        let (_, out, _) = with_fake_app(frame(HELLO), b"{\"t\":\"shell\",\"cmd\":\"calc\"}\n");
-        std::thread::sleep(Duration::from_millis(200));
+        let (_, out, _) = with_fake_app(frame(HELLO), b"{\"t\":\"shell\",\"cmd\":\"calc\"}\n", 2);
         // Nothing of the junk is passed on; the extension is told, then the link is over.
         assert_eq!(
             out.messages(),
