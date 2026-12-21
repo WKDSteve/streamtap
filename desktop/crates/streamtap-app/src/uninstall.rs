@@ -1,4 +1,5 @@
-//! `streamtap-app --uninstall`: the app removes the install it is part of, in its own process.
+//! `streamtap-app uninstall` (or `--uninstall`): the app removes the install it is part of, in its
+//! own process.
 //!
 //! This is what the entry in Settings > Apps runs: no PowerShell is started and no console window
 //! shows. The work is `appkit-uninstall`'s (the question in a window, the checks, the shortcuts,
@@ -44,8 +45,19 @@ pub(crate) const PRODUCT: Product = Product {
     first: Some(forget_browsers),
 };
 
+/// The arguments for `appkit_uninstall::run` when the command line asks to uninstall: `uninstall`
+/// as the first argument, or `--uninstall` anywhere (what the Settings > Apps entry runs).
+pub(crate) fn asked(args: &[String]) -> Option<Vec<String>> {
+    if args.first().is_some_and(|a| a == "uninstall") {
+        return Some(args[1..].to_vec());
+    }
+    args.iter()
+        .any(|a| a == "--uninstall")
+        .then(|| args.to_vec())
+}
+
 /// The host a native messaging manifest names; `None` when the file cannot be read.
-fn manifest_host(manifest: &Path) -> Option<String> {
+pub(crate) fn manifest_host(manifest: &Path) -> Option<String> {
     let text = std::fs::read_to_string(manifest).ok()?;
     let value: serde_json::Value =
         serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
@@ -89,6 +101,23 @@ mod tests {
     #[test]
     fn the_product_fits_together() {
         assert_eq!(PRODUCT.check(), Ok(()));
+    }
+
+    #[test]
+    fn uninstall_is_asked_for_as_a_subcommand_or_as_the_flag() {
+        let asked =
+            |list: &[&str]| super::asked(&list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            asked(&["uninstall", "--yes"]),
+            Some(vec!["--yes".to_owned()])
+        );
+        assert_eq!(asked(&["uninstall"]), Some(Vec::new()));
+        assert_eq!(
+            asked(&["--uninstall", "--yes"]),
+            Some(vec!["--uninstall".to_owned(), "--yes".to_owned()])
+        );
+        assert_eq!(asked(&["install"]), None);
+        assert_eq!(asked(&["--yes", "uninstall"]), None);
     }
 
     #[test]

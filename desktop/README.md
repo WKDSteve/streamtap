@@ -538,9 +538,11 @@ The program can also install itself, without a script: `bin\streamtap-app.exe in
 unpacked release (`src/install.rs`, appkit's `appkit-install`) puts the same files, the Start menu
 shortcut, with `--desktop-shortcut` a desktop one, and the *Settings > Apps* entry in place, all or
 nothing. It takes `--payload`, `--install-dir`, `--start-menu-dir`, `--desktop-dir` and
-`--registry-root`, and the `STREAMTAP_*` variables named below, and it refuses in a Claude session.
-It does not yet refuse a running app or an elevated session, so `install.ps1` stays the installer the
-pages name.
+`--registry-root`, and the `STREAMTAP_*` variables named below. Like `install.ps1` it refuses in a
+Claude session, in an elevated one (`--allow-elevated` for a build machine) and while a program runs
+from the install folder, and it says when ffmpeg is missing or a browser still starts the host of
+another copy. `bin\streamtap-app.exe uninstall` is the same as `--uninstall`. The zip still carries
+`install.ps1`, so that stays the installer the pages name.
 
 | What | Where | `uninstall.ps1` |
 |---|---|---|

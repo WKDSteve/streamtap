@@ -6,11 +6,12 @@
 //! in place all-or-nothing, then the Start menu shortcut, the optional desktop shortcut and the
 //! Settings > Apps entry are made; a step that fails takes the earlier ones back. Here is what
 //! only streamtap has: the layout of its release, where the places come from (the options and the
-//! `STREAMTAP_*` variables `install.ps1` reads) and a stricter look at the target folder.
+//! `STREAMTAP_*` variables `install.ps1` reads), a stricter look at the target folder, the
+//! refusals of an elevated session and of running programs, and the two notes at the end (no
+//! ffmpeg, a browser that starts the host of another copy).
 //!
 //! `install.ps1` stays the installer of the zip until the next step of the task
-//! `streamtap/streamtap-app-install-unterbefehl-install-uninstall-zip-nur` (the checks for a
-//! running or elevated session among them).
+//! `streamtap/streamtap-app-install-unterbefehl-install-uninstall-zip-nur`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -82,6 +83,7 @@ struct Options {
     desktop: Option<String>,
     desktop_shortcut: bool,
     registry_root: Option<String>,
+    allow_elevated: bool,
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
@@ -96,6 +98,10 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
             "--registry-root" => &mut options.registry_root,
             "--desktop-shortcut" => {
                 options.desktop_shortcut = true;
+                continue;
+            }
+            "--allow-elevated" => {
+                options.allow_elevated = true;
                 continue;
             }
             other => return Err(format!("unknown argument '{other}'")),
@@ -247,13 +253,159 @@ fn install_with(
     Ok(appkit_install::install(&PRODUCT, &payload, places, system)?.said)
 }
 
+/// The programs of an install in `dir` (in `bin\` or in the layout before it) that Windows holds
+/// open: a running program cannot be opened for writing (a sharing violation). Swapping files under
+/// it would leave a mix of versions.
+fn running_from(dir: &Path) -> Vec<String> {
+    let busy = |path: &Path| {
+        /// `ERROR_SHARING_VIOLATION`.
+        const SHARING_VIOLATION: i32 = 32;
+        cfg!(windows)
+            && fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
+    };
+    PROGRAMS
+        .iter()
+        .filter(|name| busy(&dir.join("bin").join(name)) || busy(&dir.join(name)))
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+/// Whether this process has the rights of an administrator: only then (and as the system) is the
+/// hive of `LOCAL SERVICE` readable. Nothing is written, and no `unsafe` token call is needed.
 #[cfg(windows)]
-fn install_native(payload_dir: &Path, places: &Places) -> Result<Vec<String>, String> {
-    install_with(payload_dir, places, &mut appkit_install::Native)
+fn elevated() -> bool {
+    use winreg::enums::HKEY_USERS;
+    winreg::RegKey::predef(HKEY_USERS)
+        .open_subkey("S-1-5-19")
+        .is_ok()
+}
+
+/// The install with what comes before it: an elevated session (unless allowed) and running programs
+/// are refused before anything is read or written.
+fn install_checked(
+    payload_dir: &Path,
+    places: &Places,
+    system: &mut dyn appkit_install::System,
+    elevated: bool,
+    allow_elevated: bool,
+) -> Result<Vec<String>, String> {
+    if elevated && !allow_elevated {
+        return Err(
+            "do not run this elevated: it installs for one user (--allow-elevated for a build machine)"
+                .to_owned(),
+        );
+    }
+    let running = running_from(&places.install);
+    if !running.is_empty() {
+        return Err(format!(
+            "running from {}: {}; close the app (it stops its sink), then run this again",
+            places.install.display(),
+            running.join(", ")
+        ));
+    }
+    install_with(payload_dir, places, system)
+}
+
+/// Whether `name` is a file in one of the folders of `path` (the value of `PATH`).
+#[cfg(windows)]
+fn on_path(path: Option<&OsString>, name: &str) -> bool {
+    path.is_some_and(|p| std::env::split_paths(p).any(|dir| dir.join(name).is_file()))
+}
+
+/// Whether `path` lies below `dir`; letter case does not count.
+#[cfg(windows)]
+fn under(path: &Path, dir: &Path) -> bool {
+    let fold = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    fold(path).starts_with(&format!("{}\\", fold(dir).trim_end_matches('\\')))
+}
+
+/// The browsers whose registration starts a host outside `bin`, one line each. Read only: the app
+/// owns the registration. `read` answers the default value of a key below `HKEY_CURRENT_USER`.
+#[cfg(windows)]
+fn foreign_hosts(software: &str, bin: &Path, read: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    crate::registration::Browser::ALL
+        .iter()
+        .filter_map(|browser| {
+            let key = format!("{software}\\{}", browser.key_below_software());
+            let manifest = read(&key)?;
+            let name = browser.title();
+            match crate::uninstall::manifest_host(Path::new(&manifest)) {
+                Some(host) if under(Path::new(&host), bin) => None,
+                Some(host) => Some(format!("  {name}: starts {host}")),
+                None => Some(format!(
+                    "  {name}: its manifest ({manifest}) cannot be read"
+                )),
+            }
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn read_registry(key: &str) -> Option<String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    winreg::RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(key)
+        .ok()?
+        .get_value("")
+        .ok()
+}
+
+/// What is said after an install: what is missing, and what still points elsewhere.
+#[cfg(windows)]
+fn notes(
+    places: &Places,
+    path: Option<&OsString>,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    if !on_path(path, "ffmpeg.exe") {
+        notes.push(
+            "ffmpeg was not found on the PATH: muxing needs it (scoop install ffmpeg, or put ffmpeg.exe on the PATH)"
+                .to_owned(),
+        );
+    }
+    let others = foreign_hosts(&places.software, &places.install.join("bin"), read);
+    if !others.is_empty() {
+        notes.push("these browsers still start the host of another copy of streamtap:".to_owned());
+        notes.extend(others);
+        notes.push(
+            "open streamtap from the Start menu, Connect browser, and press \"Register again\" for each"
+                .to_owned(),
+        );
+    }
+    notes
+}
+
+#[cfg(windows)]
+fn install_native(
+    payload_dir: &Path,
+    places: &Places,
+    allow_elevated: bool,
+) -> Result<Vec<String>, String> {
+    let mut lines = install_checked(
+        payload_dir,
+        places,
+        &mut appkit_install::Native,
+        elevated(),
+        allow_elevated,
+    )?;
+    lines.extend(notes(
+        places,
+        std::env::var_os("PATH").as_ref(),
+        &read_registry,
+    ));
+    Ok(lines)
 }
 
 #[cfg(not(windows))]
-fn install_native(_payload_dir: &Path, _places: &Places) -> Result<Vec<String>, String> {
+fn install_native(
+    _payload_dir: &Path,
+    _places: &Places,
+    _allow_elevated: bool,
+) -> Result<Vec<String>, String> {
     Err("install is for Windows".to_owned())
 }
 
@@ -261,7 +413,7 @@ fn usage(why: &str) -> ExitCode {
     eprintln!("streamtap-app install: {why}");
     eprintln!(
         "usage: streamtap-app install [--payload <folder>] [--install-dir <folder>] [--start-menu-dir <folder>]\n\
-         \x20                        [--desktop-shortcut] [--desktop-dir <folder>] [--registry-root HKCU:\\<key>]"
+         \x20                        [--desktop-shortcut] [--desktop-dir <folder>] [--allow-elevated] [--registry-root HKCU:\\<key>]"
     );
     ExitCode::from(2)
 }
@@ -291,7 +443,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> ExitCode {
         Ok(places) => places,
         Err(why) => return usage(&why),
     };
-    match install_native(&payload_dir, &places) {
+    match install_native(&payload_dir, &places, options.allow_elevated) {
         Ok(lines) => {
             for line in lines {
                 println!("{line}");
@@ -550,11 +702,117 @@ mod tests {
     }
 
     #[test]
+    fn an_elevated_session_is_refused_before_anything_is_written() {
+        let payload = release("1.2.3");
+        let root = Scratch::new("places");
+        let places = test_places(&root.0, false);
+        let mut system = StandIn::default();
+        let why = install_checked(&payload.0, &places, &mut system, true, false).unwrap_err();
+        assert!(why.contains("do not run this elevated"), "{why}");
+        assert!(!places.install.exists());
+        assert!(system.entries.is_empty());
+        install_checked(&payload.0, &places, &mut system, true, true).unwrap();
+        assert!(places.install.join("bin/streamtap-app.exe").is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_held_open_stops_the_install() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let payload = release("1.2.3");
+        let root = Scratch::new("places");
+        let places = test_places(&root.0, false);
+        for rel in ["app/bin/streamtap-sink.exe", "app/streamtap-host.exe"] {
+            root.put(rel, "old");
+            // As a running program does: nobody else may write.
+            let held = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(root.0.join(rel))
+                .unwrap();
+            let mut system = StandIn::default();
+            let why = install_checked(&payload.0, &places, &mut system, false, false).unwrap_err();
+            assert!(why.contains("running from"), "{why}");
+            assert!(why.contains(rel.rsplit('/').next().unwrap()), "{why}");
+            assert_eq!(fs::read_to_string(root.0.join(rel)).unwrap(), "old");
+            assert!(system.entries.is_empty());
+            drop(held);
+        }
+        install_checked(&payload.0, &places, &mut StandIn::default(), false, false).unwrap();
+    }
+
+    /// The real thing behind the stand-in above: a running image refuses to be opened for writing.
+    #[cfg(windows)]
+    #[test]
+    fn the_running_program_of_this_test_counts_as_running() {
+        let exe = std::env::current_exe().unwrap();
+        // A hard link needs the same drive as the program: beside it, not in the temp folder.
+        let root = Scratch(
+            exe.parent()
+                .unwrap()
+                .join(format!("running-{}", std::process::id())),
+        );
+        fs::create_dir_all(root.0.join("bin")).unwrap();
+        fs::hard_link(&exe, root.0.join("bin/streamtap-app.exe")).unwrap();
+        assert_eq!(running_from(&root.0), ["streamtap-app.exe"]);
+    }
+
+    /// The hosted Windows runners run elevated, so this is where the probe has to say yes.
+    #[cfg(windows)]
+    #[test]
+    fn the_elevation_probe_sees_the_hosted_runner() {
+        if std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted") {
+            assert!(elevated());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_notes_name_missing_ffmpeg_and_hosts_of_another_copy() {
+        let root = Scratch::new("notes");
+        let places = test_places(&root.0, false);
+        let manifest = |name: &str, host: &Path| {
+            let text = crate::registration::manifest_json(host).unwrap();
+            root.put(name, &text);
+            root.0.join(name).display().to_string()
+        };
+        let ours = places.install.join("BIN").join("streamtap-host.exe");
+        let theirs = root.0.join("checkout").join("streamtap-host.exe");
+        let chrome = manifest("chrome.json", &ours);
+        let edge = manifest("edge.json", &theirs);
+        let read = |key: &str| {
+            assert!(key.starts_with(r"Software\streamtap-test\"), "{key}");
+            if key.contains("Google") {
+                Some(chrome.clone())
+            } else if key.contains("Edge") {
+                Some(edge.clone())
+            } else {
+                None
+            }
+        };
+        let said = notes(&places, None, &read).join("\n");
+        assert!(said.contains("ffmpeg was not found"), "{said}");
+        assert!(
+            said.contains(&format!("Edge: starts {}", theirs.display())),
+            "{said}"
+        );
+        assert!(
+            !said.contains("Chrome") && !said.contains("Brave"),
+            "{said}"
+        );
+
+        root.put("tools/ffmpeg.exe", "x");
+        let path = OsString::from(root.0.join("tools"));
+        assert_eq!(notes(&places, Some(&path), &|_| None), Vec::<String>::new());
+    }
+
+    #[test]
     fn arguments_that_name_no_place_are_refused() {
         let args = |list: &[&str]| parse(list.iter().map(|s| (*s).to_owned()));
         assert!(args(&["--payload"]).unwrap_err().contains("needs a value"));
         assert!(args(&["--what"]).unwrap_err().contains("unknown argument"));
         assert!(args(&["--desktop-shortcut"]).unwrap().desktop_shortcut);
+        assert!(args(&["--allow-elevated"]).unwrap().allow_elevated);
         assert!(place("relative").is_err());
         assert!(registry_root(r"HKLM:\Software").is_err());
         assert!(registry_root("HKCU:\\").is_err());
