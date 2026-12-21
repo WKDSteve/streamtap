@@ -431,8 +431,12 @@ mod tests {
         for dir in ["menu", "desk"] {
             let link = root.0.join(dir).join("streamtap.lnk");
             assert!(link.is_file(), "{}", link.display());
+            // The shell answers with the long form of a temp folder that is named in 8.3 form.
             #[cfg(windows)]
-            assert_eq!(appkit_install::shortcut_target(&link), Some(app.clone()));
+            assert_eq!(
+                fs::canonicalize(appkit_install::shortcut_target(&link).unwrap()).unwrap(),
+                fs::canonicalize(&app).unwrap()
+            );
         }
 
         let key = r"Software\streamtap-test\Microsoft\Windows\CurrentVersion\Uninstall\streamtap";
