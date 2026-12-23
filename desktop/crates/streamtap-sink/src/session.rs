@@ -442,13 +442,22 @@ impl Session {
                 Err(e) => return Err(e),
             }
         };
-        // The index first: a failure after `session.json` said "open" would
-        // leave a connection that never ends.
-        let index = OpenOptions::new()
+        // `session.json` first: a reader that finds `index.jsonl` without it
+        // takes the capture for a live one that has no title yet (the app's
+        // list did, under load). If the index cannot be opened, the file that
+        // says "open" is taken back, or the connection would never end.
+        write_session_file(&dir, &meta_bytes)?;
+        let index = match OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dir.join("index.jsonl"))?;
-        write_session_file(&dir, &meta_bytes)?;
+            .open(dir.join("index.jsonl"))
+        {
+            Ok(index) => index,
+            Err(e) => {
+                let _ = fs::remove_file(dir.join("session.json"));
+                return Err(e);
+            }
+        };
         Ok(Some(Self {
             dir,
             meta,

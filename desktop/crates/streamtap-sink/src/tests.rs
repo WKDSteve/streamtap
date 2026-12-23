@@ -2144,6 +2144,52 @@ fn sessions_never_share_a_directory() {
     assert!(a.dir.join("session.json").is_file());
 }
 
+/// A reader that finds the index of a capture must find what says who it is: the app lists a directory
+/// with an index and no `session.json` as a live capture without a title.
+#[test]
+fn a_capture_never_has_an_index_before_it_has_a_session_file() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let out = temp_dir("order");
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let (out, stop) = (out.to_path_buf(), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            let mut seen = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                for dir in fs::read_dir(&out).into_iter().flatten().flatten() {
+                    let dir = dir.path();
+                    if dir.join("index.jsonl").exists() {
+                        seen += 1;
+                        assert!(
+                            dir.join("session.json").exists(),
+                            "{} has an index and no session.json",
+                            dir.display()
+                        );
+                    }
+                }
+            }
+            seen
+        })
+    };
+    let budget = budget(GIB, GIB);
+    let refusals = refusals();
+    let mut kept = Vec::new();
+    for n in 0..400 {
+        kept.push(
+            Session::open(&out, &format!("s{n}"), "u", "t", &budget, &refusals)
+                .expect("open")
+                .expect("within budget"),
+        );
+    }
+    stop.store(true, Ordering::Relaxed);
+    assert!(
+        watcher
+            .join()
+            .expect("the watcher saw no half-made capture")
+            > 0
+    );
+}
+
 #[test]
 fn session_json_says_open_until_the_session_is_dropped() {
     let out = temp_dir("ended");
