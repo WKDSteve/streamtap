@@ -39,8 +39,11 @@ const CAPABILITIES: [&str; 4] = ["sessions", "control", "events", "captures"];
 pub(crate) const API_FILE: &str = "api.json";
 /// What the tokens are derived from; for the app only.
 pub(crate) const SECRET_FILE: &str = "api-secret.json";
-/// Connections at once.
+/// Connections at once, proven or not.
 const MAX_CONNECTIONS: usize = 8;
+/// Of those, the ones that have not yet proved the key or a token (the handshake takes up to
+/// `HANDSHAKE_TIMEOUT`): a small share, so that programs without the key cannot take the places of paired ones.
+const MAX_UNPROVEN: usize = 3;
 /// Longest line a program may send.
 const MAX_LINE: usize = 4096;
 /// The whole handshake has to be over by then.
@@ -151,6 +154,8 @@ struct Shared {
     key: Token,
     secret: Token,
     open: AtomicUsize,
+    /// How many of `open` have not proved anything yet.
+    unproven: AtomicUsize,
     list: Mutex<Option<(Instant, Arc<Vec<CaptureInfo>>)>>,
 }
 
@@ -225,16 +230,25 @@ impl Server {
             key: Token::from(key),
             secret,
             open: AtomicUsize::new(0),
+            unproven: AtomicUsize::new(0),
             list: Mutex::new(None),
         });
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
+                // The places are taken here, before a thread exists: a flood of connections costs no threads
+                // beyond `MAX_CONNECTIONS`.
+                let open = shared.open.fetch_add(1, Ordering::SeqCst);
+                let unproven = shared.unproven.fetch_add(1, Ordering::SeqCst);
+                if open >= MAX_CONNECTIONS || unproven >= MAX_UNPROVEN {
+                    shared.open.fetch_sub(1, Ordering::SeqCst);
+                    shared.unproven.fetch_sub(1, Ordering::SeqCst);
+                    let _ = stream.shutdown(Shutdown::Both);
+                    continue;
+                }
                 let shared = Arc::clone(&shared);
                 std::thread::spawn(move || {
-                    let slot = Slot(&shared.open);
-                    if slot.0.fetch_add(1, Ordering::SeqCst) < MAX_CONNECTIONS {
-                        serve(&shared, &stream);
-                    }
+                    let _slot = Slot(&shared.open);
+                    serve(&shared, &stream, Slot(&shared.unproven));
                     let _ = stream.shutdown(Shutdown::Both);
                 });
             }
@@ -247,7 +261,7 @@ impl Server {
     }
 }
 
-/// A connection's place; freed when its thread ends.
+/// A connection's place (or its share among the unproven); freed when dropped.
 struct Slot<'a>(&'a AtomicUsize);
 
 impl Drop for Slot<'_> {
@@ -263,7 +277,7 @@ fn send(mut to: &TcpStream, msg: &Value) -> bool {
 }
 
 /// The handshake, then the questions. Whoever proves nothing gets no word but the app's `hello`.
-fn serve(api: &Arc<Shared>, stream: &TcpStream) {
+fn serve(api: &Arc<Shared>, stream: &TcpStream, unproven: Slot<'_>) {
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Ok(reader) = stream.try_clone() else {
         return;
@@ -312,9 +326,11 @@ fn serve(api: &Arc<Shared>, stream: &TcpStream) {
         |claimed: &str| auth::proves(secret.expose(), Role::ApiProgram, &nonce, &own, claimed);
     match (opening(), client) {
         (Some(Opening::Auth { proof }), Some(client)) if proves(&proof) => {
+            drop(unproven);
             converse(api, stream, &mut lines, &client);
         }
         (Some(Opening::Pair { name, proof }), None) if proves(&proof) && name_ok(&name) => {
+            drop(unproven);
             pair(api, stream, &name);
         }
         _ => {}
@@ -1025,21 +1041,43 @@ mod tests {
 
     #[test]
     fn a_connection_too_many_is_closed_and_a_place_comes_back() {
-        let (_st, dir, _server, at) = api("api-slots");
-        let wait = Duration::from_secs(10);
-        let mut open: Vec<Wire> = (0..MAX_CONNECTIONS)
-            .map(|_| {
-                let mut w = Wire::connect(at.port, wait).unwrap();
-                w.hello(None, &at.key).unwrap();
-                w
-            })
+        let (st, dir, _server, at) = api("api-slots");
+        let program = paired(&st, &at, true).unwrap();
+        let mut open: Vec<Client> = (0..MAX_CONNECTIONS)
+            .map(|_| Client::connect(&at, &program).unwrap())
             .collect();
-        let mut more = Wire::connect(at.port, wait).unwrap();
-        assert!(more.hello(None, &at.key).is_err());
+        assert!(Client::connect(&at, &program).is_err());
         open.pop();
-        wait_for("a free place", || {
-            Wire::connect(at.port, wait).ok()?.hello(None, &at.key).ok()
-        });
+        wait_for("a free place", || Client::connect(&at, &program).ok());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn connections_that_prove_nothing_hold_only_a_small_share_of_the_places() {
+        use std::io::Read;
+        let (st, dir, _server, at) = api("api-unproven");
+        let program = paired(&st, &at, true).unwrap();
+        // Whoever has no key can only connect and keep quiet, for as long as the handshake may take. The app
+        // closes what it has no place for at once; what it keeps stays silent until the handshake is over.
+        let mut held = 0;
+        let silent: Vec<std::net::TcpStream> = (0..MAX_CONNECTIONS * 2)
+            .map(|_| std::net::TcpStream::connect(("127.0.0.1", at.port)).unwrap())
+            .collect();
+        for mut s in &silent {
+            s.set_read_timeout(Some(Duration::from_millis(700)))
+                .unwrap();
+            if matches!(s.read(&mut [0; 1]), Err(e) if e.kind() != std::io::ErrorKind::ConnectionReset)
+            {
+                held += 1;
+            }
+        }
+        assert!(held <= 3, "{held} connections without proof were kept");
+        drop(silent);
+        // They gave their places back when they ended: all of them go to paired programs.
+        let kept: Vec<Client> = (0..MAX_CONNECTIONS)
+            .map(|_| wait_for("a place", || Client::connect(&at, &program).ok()))
+            .collect();
+        assert_eq!(kept.len(), MAX_CONNECTIONS);
         fs::remove_dir_all(&dir).unwrap();
     }
 

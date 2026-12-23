@@ -15,7 +15,12 @@ The link between the browser extension and the sink is internal and not part of 
 - The port and a key are in `api.json` in the app's config directory
   (`%APPDATA%\io.github.wkdsteve.streamtap` on Windows): `{"port":52311,"key":"<64 hex digits>"}`. Both are new at
   each start of the app. No file means that the app does not run (or was killed: then nobody proves the key there).
-- At most 8 connections at once; one more is closed without a word.
+- At most 8 connections at once; one more is closed without a word. At most 3 of them may still be in the handshake
+  (it has 5 seconds): a connection that has not proved the key or a token yet is closed at once when 3 others are
+  still in it, so a program without the key cannot take the places of paired ones. What stays: someone on this
+  computer who connects again and again can keep the handshake window full and so delay a program that connects at
+  that moment (it connects again); connections that are already proved are not touched. The key in `api.json` is
+  what keeps others out of the app, not this limit.
 
 Why a socket and not a named pipe or a Unix socket: every language has it, it is the same on all systems, and the app
 already talks to the extension's host that way. A web page cannot use it: the first line has to be the `hello` below,
