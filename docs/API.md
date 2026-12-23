@@ -185,6 +185,8 @@ between the answers to other requests. What was there before is no event: subscr
 - `quality`: from here on media of `part` arrives.
 - `gap`: there is nothing between these two moments **yet**. Media that arrives later can still fill it; what is
   missing in the end is in the answer to `capture`.
+- While the captures folder cannot be read there are no events of captures, and `captures` answers `failed`. What was
+  there before is no event afterwards either, and the same holds when the user chooses another folder.
 - `capture-ended`: the connection of the page is over. No other event of this capture follows.
 
 At most 32 `quality` and 32 `gap` events per track come at a time; the answer to `capture` has them all.

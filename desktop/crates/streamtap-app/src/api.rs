@@ -156,7 +156,16 @@ struct Shared {
     open: AtomicUsize,
     /// How many of `open` have not proved anything yet.
     unproven: AtomicUsize,
-    list: Mutex<Option<(Instant, Arc<Vec<CaptureInfo>>)>>,
+    list: Mutex<Option<(Instant, Arc<Listing>)>>,
+}
+
+/// The captures as they were last read.
+struct Listing {
+    root: PathBuf,
+    captures: Vec<CaptureInfo>,
+    /// Why `root` could not be read this time; `captures` are then the ones known from before. A folder that cannot be
+    /// read is not an empty one: the captures in it are still there and would all look new after the next good look.
+    failed: Option<std::io::Error>,
 }
 
 /// The listening side. Dropping it removes `api.json`, so nobody looks for a dead port.
@@ -559,7 +568,7 @@ impl Shared {
         g.sink_running()
     }
 
-    fn captures(&self) -> Arc<Vec<CaptureInfo>> {
+    fn captures(&self) -> Arc<Listing> {
         let mut list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((_, seen)) = list.as_ref().filter(|(at, _)| at.elapsed() < LIST_AGE) {
             return Arc::clone(seen);
@@ -567,8 +576,20 @@ impl Shared {
         let mut g = self.state.lock();
         g.refresh_sink();
         let (root, run) = (g.settings.captures_dir.clone(), g.sink_run());
-        let seen = captures::scan(&root, &mut g.index_cache, run, SystemTime::now());
-        let seen = Arc::new(seen.unwrap_or_default());
+        let (captures, failed) =
+            match captures::scan(&root, &mut g.index_cache, run, SystemTime::now()) {
+                Ok(captures) => (captures, None),
+                Err(e) => {
+                    let known = list.as_ref().filter(|(_, seen)| seen.root == root);
+                    let known = known.map(|(_, seen)| seen.captures.clone());
+                    (known.unwrap_or_default(), Some(e))
+                }
+            };
+        let seen = Arc::new(Listing {
+            root,
+            captures,
+            failed,
+        });
         *list = Some((Instant::now(), Arc::clone(&seen)));
         seen
     }
@@ -576,12 +597,13 @@ impl Shared {
     /// The tabs of the paired browsers that hold a video, by id. A capture is not told which tab it came from, so
     /// the running ones are found by site and title.
     fn sessions(&self) -> BTreeMap<String, Value> {
-        let captures = self.captures();
+        let list = self.captures();
         let mut out = BTreeMap::new();
         for c in self.hub.view().connections.iter().filter(|c| c.approved) {
             for t in &c.tabs {
                 let title = text(&t.title, 300);
-                let running: Vec<&CaptureInfo> = captures
+                let running: Vec<&CaptureInfo> = list
+                    .captures
                     .iter()
                     .filter(|x| t.tapping && x.live && x.host == t.host)
                     .filter(|x| same_title(x.title.trim(), title.trim()))
@@ -651,7 +673,7 @@ impl Shared {
     fn capture(&self, id: &str) -> Answer {
         let gone = || refuse("not-found", "no such capture");
         let list = self.captures();
-        let info = list.iter().find(|c| c.id == id).ok_or_else(gone)?;
+        let info = list.captures.iter().find(|c| c.id == id).ok_or_else(gone)?;
         let root = self.state.lock().settings.captures_dir.clone();
         let dir = paths::resolve_capture(&root, id).map_err(|_| gone())?;
         let mut rows = Rows::default();
@@ -680,8 +702,18 @@ impl Shared {
             Request::Start { id, session } => (Some(id), self.switch(&session, true)),
             Request::Stop { id, session } => (Some(id), self.switch(&session, false)),
             Request::Captures { id } => {
-                let list: Vec<Value> = self.captures().iter().map(summary).collect();
-                (Some(id), Ok(json!({ "captures": list })))
+                let list = self.captures();
+                // The folder does not exist before the first capture: that is an empty list, not a failure.
+                let failed = list.failed.as_ref();
+                let failed = failed.filter(|e| e.kind() != std::io::ErrorKind::NotFound);
+                let answer = if let Some(e) = failed {
+                    let why = format!("cannot read the captures directory: {e}");
+                    Err(refuse("failed", why))
+                } else {
+                    let all: Vec<Value> = list.captures.iter().map(summary).collect();
+                    Ok(json!({ "captures": all }))
+                };
+                (Some(id), answer)
             }
             Request::Capture { id, capture } => (Some(id), self.capture(&capture)),
             Request::Subscribe { id } => {
@@ -698,6 +730,8 @@ impl Shared {
 /// What a subscriber was told already.
 struct News {
     sessions: BTreeMap<String, Value>,
+    /// The folder whose captures are known; None until one was read.
+    root: Option<PathBuf>,
     /// Every capture seen so far; one that is live with what is known of it.
     captures: HashMap<String, Option<Live>>,
 }
@@ -745,12 +779,10 @@ impl News {
     fn now(api: &Shared) -> Self {
         let mut news = Self {
             sessions: BTreeMap::new(),
+            root: None,
             captures: HashMap::new(),
         };
-        // What is over is known and done; what runs is read, so its past makes no events.
-        for c in api.captures().iter().filter(|c| !c.live) {
-            news.captures.insert(c.id.clone(), None);
-        }
+        // What runs is read, so its past makes no events.
         let _ = news.look(api);
         news
     }
@@ -778,8 +810,19 @@ impl News {
         }
         self.sessions = sessions;
 
-        let root = api.state.lock().settings.captures_dir.clone();
-        let list = api.captures();
+        let seen = api.captures();
+        // Not read: nothing is known to have changed, and nothing may be forgotten.
+        if seen.failed.is_some() {
+            return events;
+        }
+        let (root, list) = (&seen.root, &seen.captures);
+        // The first look at a folder (also after the user chose another one): what is over there is known and done.
+        if self.root.as_ref() != Some(root) {
+            self.root = Some(root.clone());
+            for c in list.iter().filter(|c| !c.live) {
+                self.captures.insert(c.id.clone(), None);
+            }
+        }
         // The oldest first, as they happened.
         for c in list.iter().rev() {
             let new = !self.captures.contains_key(&c.id);
@@ -793,7 +836,7 @@ impl News {
                     json!({ "t": "event", "event": "capture-started", "capture": summary(c) }),
                 );
             }
-            if let Ok(dir) = paths::resolve_capture(&root, &c.id) {
+            if let Ok(dir) = paths::resolve_capture(root, &c.id) {
                 events.extend(live.look(&c.id, &dir));
             }
             if !c.live {
@@ -1208,6 +1251,56 @@ mod tests {
         assert_eq!(session["captures"], json!([]), "{session}");
         assert_eq!(session["codecs"], json!([]), "{session}");
         st.shutdown();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Captures that are over are no news, also not after a look at the folder that failed or in another folder.
+    #[test]
+    fn a_folder_that_cannot_be_read_does_not_make_old_captures_new() {
+        let (st, dir, _server, at) = api("api-unread");
+        let program = paired(&st, &at, true).unwrap();
+        let mut c = Client::connect(&at, &program).unwrap();
+        let first = dir.join("captures-a");
+        let other = dir.join("captures-b");
+        write_capture(&first, "1700000001_old", 1, "ended", &line(0, 0, false));
+        write_capture(&other, "1700000002_old", 1, "ended", &line(0, 0, false));
+        st.lock().settings.captures_dir = first.clone();
+        std::thread::sleep(LIST_AGE);
+        c.ask(json!({ "t": "subscribe" })).unwrap();
+        // The next events are those of `id`, which begins and ends between two looks.
+        let next = |c: &mut Client, root: &Path, id: &str| {
+            let aside = dir.join("written");
+            write_capture(&aside, id, 1, "ended", &line(0, 0, false));
+            fs::rename(aside.join(id), root.join(id)).unwrap();
+            for event in ["capture-started", "capture-ended"] {
+                let e = c.event().unwrap();
+                assert_eq!(
+                    (&e["event"], &e["capture"]["capture"]),
+                    (&json!(event), &json!(id))
+                );
+            }
+        };
+        next(&mut c, &first, "1700000003_new");
+
+        // A look can hold the folder open for a moment, then Windows refuses the rename.
+        let mv = |from: &Path, to: &Path| wait_for("the rename", || fs::rename(from, to).ok());
+        let away = dir.join("away");
+        mv(&first, &away);
+        // A file in its place: not a missing folder but one that cannot be read.
+        fs::write(&first, b"").unwrap();
+        std::thread::sleep(TICK * 2 + LIST_AGE);
+        let got = c.ask(json!({ "t": "captures" })).unwrap();
+        assert_eq!(got["code"], "failed", "not an empty list: {got}");
+        wait_for("the removal", || fs::remove_file(&first).ok());
+        std::thread::sleep(TICK * 2 + LIST_AGE);
+        mv(&away, &first);
+        std::thread::sleep(TICK * 2 + LIST_AGE);
+        next(&mut c, &first, "1700000004_new");
+
+        st.lock().settings.captures_dir = other.clone();
+        std::thread::sleep(TICK * 2 + LIST_AGE);
+        next(&mut c, &other, "1700000005_new");
+        drop(c);
         fs::remove_dir_all(&dir).unwrap();
     }
 

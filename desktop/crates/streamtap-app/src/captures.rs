@@ -172,7 +172,7 @@ impl IndexAcc {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct CaptureInfo {
     pub(crate) id: String,
     pub(crate) title: String,
