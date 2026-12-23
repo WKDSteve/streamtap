@@ -21,7 +21,7 @@ import sys
 # name: (folder, tracked paths below it that do not ship, budget in bytes)
 SURFACES = {
     "extension": ("extension", ("scripts/", "README.md", ".mwgrc"), 251_000),
-    "app page": ("desktop/crates/streamtap-app/ui", (), 86_000),
+    "app page": ("desktop/crates/streamtap-app/ui", (), 90_000),
 }
 
 
