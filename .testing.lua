@@ -109,7 +109,20 @@ local steps = {
   ["page-check"] = { run = { "node", "tools/page-check.mjs", "tools/page-check/node_modules" }, timeout = "10m" },
   -- the sheets of the job page, by name: the extension sheets need Playwright's full Chromium (job extension-sheet),
   -- host-no-app registers a native messaging host, and the desktop sheets need a window
-  sheets = { preset = "sheets", args = { "--sheet", "button-looks", "--sheet", "ffmpeg-missing", "--strict" } },
+  sheets = {
+    preset = "sheets",
+    args = {
+      "--sheet",
+      "button-looks",
+      "--sheet",
+      "ffmpeg-missing",
+      "--sheet",
+      "web-touch",
+      "--sheet",
+      "web-touch-popup",
+      "--strict",
+    },
+  },
 }
 local quick = { "fmt", "tools-test", "control-chars", "process-starts", "color-literals", "check-size" }
 for _, file in ipairs(node_tests) do
@@ -137,6 +150,12 @@ return {
       -- a copy of index.html in a folder of the run, no app, no sink, nothing of the person's settings.
       ["page"] = {
         run = { "node", "tools/sheet-page.mjs", "${temp}" },
+        ready = { stdout = "^file:", as = "link" },
+      },
+      -- The extension's popup with the stand-in for chrome.* (tools/chrome-stub.mjs), as tools/page-check.mjs sees it, the
+      -- stored target the sink over the tailnet (web-touch-popup).
+      ["popup"] = {
+        run = { "node", "tools/sheet-popup.mjs", "${temp}", "tailnet" },
         ready = { stdout = "^file:", as = "link" },
       },
       -- The same page as the app shows it without ffmpeg on the PATH (ffmpeg-missing).
