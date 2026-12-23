@@ -22,6 +22,10 @@
 //! covers the nonce of the end that checks it, so one from an earlier
 //! connection proves nothing. Proofs are compared in constant time.
 //!
+//! The capture API of the app (`docs/API.md`) proves its secrets the same way,
+//! with a greeting of its own ([`API_GREETING`]) in what is signed, so a proof
+//! of one protocol is none in the other.
+//!
 //! Nothing here sets a time limit: the caller bounds the reads and writes of
 //! the stream it hands in.
 
@@ -33,6 +37,8 @@ use sha2::Sha256;
 /// First word of the host's first line: the bridge protocol and its version.
 /// An app that reads anything else there closes the connection.
 pub const GREETING: &str = "streamtap-bridge/2";
+/// What the proofs of the capture API begin with: its name and major version.
+pub const API_GREETING: &str = "streamtap-api/1";
 /// Hex digits of a nonce and of a proof (32 bytes each).
 pub const HEX_LEN: usize = 64;
 /// Longest line of the handshake: the app's answer (nonce, space, proof), with room for a line break.
@@ -45,13 +51,25 @@ pub enum Role {
     Host,
     /// The app (the end that listens).
     App,
+    /// A program that uses the capture API.
+    ApiProgram,
+    /// The app at the capture API.
+    ApiApp,
 }
 
 impl Role {
     fn label(self) -> &'static str {
         match self {
             Role::Host => "host",
-            Role::App => "app",
+            Role::App | Role::ApiApp => "app",
+            Role::ApiProgram => "program",
+        }
+    }
+
+    fn greeting(self) -> &'static str {
+        match self {
+            Role::Host | Role::App => GREETING,
+            Role::ApiProgram | Role::ApiApp => API_GREETING,
         }
     }
 }
@@ -100,12 +118,15 @@ pub fn is_nonce(text: &str) -> bool {
     from_hex(text).is_some()
 }
 
-fn mac(key: &str, role: Role, host_nonce: &str, app_nonce: &str) -> Hmac<Sha256> {
+fn keyed(key: &str) -> Hmac<Sha256> {
     // HMAC takes a key of any length; `new_from_slice` has no failing case for it.
-    let mut mac =
-        Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC takes a key of any length");
+    Hmac::<Sha256>::new_from_slice(key.as_bytes()).expect("HMAC takes a key of any length")
+}
+
+fn mac(key: &str, role: Role, host_nonce: &str, app_nonce: &str) -> Hmac<Sha256> {
+    let mut mac = keyed(key);
     for part in [
-        GREETING,
+        role.greeting(),
         "\n",
         role.label(),
         "\n",
@@ -116,6 +137,15 @@ fn mac(key: &str, role: Role, host_nonce: &str, app_nonce: &str) -> Hmac<Sha256>
         mac.update(part.as_bytes());
     }
     mac
+}
+
+/// The token of the program `id` at the capture API, derived from the app's secret.
+#[must_use]
+pub fn derive(secret: &str, id: &str) -> String {
+    let mut mac = keyed(secret);
+    mac.update(b"streamtap-api token\n");
+    mac.update(id.as_bytes());
+    to_hex(&mac.finalize().into_bytes())
 }
 
 /// The proof of `role` for this pair of nonces, as hex.
@@ -292,6 +322,13 @@ mod tests {
         assert!(!proves(KEY, Role::App, A, A, &p), "another host nonce");
         assert!(!proves(KEY, Role::App, H, H, &p), "another app nonce");
         assert_ne!(p, proof(KEY, Role::Host, H, A));
+        assert!(!proves(KEY, Role::ApiApp, H, A, &p), "the other protocol");
+        assert_ne!(
+            proof(KEY, Role::ApiApp, H, A),
+            proof(KEY, Role::ApiProgram, H, A)
+        );
+        assert_ne!(derive(KEY, "a"), derive(KEY, "b"));
+        assert_ne!(derive(KEY, "a"), derive(OTHER_KEY, "a"));
         // Not a proof at all.
         for bad in [
             "",

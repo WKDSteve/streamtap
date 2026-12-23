@@ -13,6 +13,8 @@ build = "build.rs"
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The overview of a capture for the capture API (src/api.rs).
+streamtap-core = { path = "../streamtap-core" }
 # Message schema, framing limits and names shared with the native messaging host.
 streamtap-host = { path = "../streamtap-host" }
 # The questions about phones go to the running sink over a loopback WebSocket in the app's own process (src/phones.rs),
@@ -48,6 +50,11 @@ dirs = "7"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+
+[dev-dependencies]
+# The example client and the conformance checks of the capture API run against the real server (src/api.rs).
+streamtap-testkit = { path = "../streamtap-testkit" }
 
 [lints]
 workspace = true

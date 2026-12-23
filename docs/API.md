@@ -1,0 +1,203 @@
+# The capture API
+
+How another program on the same computer finds, starts, stops and follows captures: a player, a script, another app.
+The desktop app (`streamtap-app`) answers while it runs. This page is all a program needs to know; the example client
+([`streamtap-testkit/src/api.rs`](../desktop/crates/streamtap-testkit/src/api.rs)) was written from it alone.
+
+The link between the browser extension and the sink is internal and not part of this.
+
+## Transport
+
+- A TCP socket on `127.0.0.1`. The app listens on the loopback interface only; there is no setting that opens it to
+  another computer.
+- One JSON object per line, UTF-8, ended by `\n`. A line of a program holds at most 4096 bytes; the app's lines are as
+  long as the lists in them.
+- The port and a key are in `api.json` in the app's config directory
+  (`%APPDATA%\io.github.wkdsteve.streamtap` on Windows): `{"port":52311,"key":"<64 hex digits>"}`. Both are new at
+  each start of the app. No file means that the app does not run (or was killed: then nobody proves the key there).
+- At most 8 connections at once; one more is closed without a word.
+
+Why a socket and not a named pipe or a Unix socket: every language has it, it is the same on all systems, and the app
+already talks to the extension's host that way. A web page cannot use it: the first line has to be the `hello` below,
+and the first line of a browser is an HTTP request. What a pipe would add, that only the same user can connect, comes
+from the proof of a key that only this user can read.
+
+## Handshake
+
+Both ends prove that they know a secret, and neither sends it. The secret is the program's token, or, while it has
+none, the key of `api.json`.
+
+```json
+{"t":"hello","versions":[1],"nonce":"1111111111111111111111111111111111111111111111111111111111111111","client":"9f86d081884c7d659a2feaa0c55ad015"}
+```
+
+`nonce` is 32 random bytes in lower-case hex, new for every connection. `client` is the id from the pairing; leave it
+out while there is none. The app answers:
+
+```json
+{"t":"hello","versions":[1],"version":1,"app":"0.1.0","capabilities":["sessions","control","events","captures"],"nonce":"2222222222222222222222222222222222222222222222222222222222222222","proof":"<64 hex digits>"}
+```
+
+A proof is the HMAC-SHA256, in lower-case hex, with the secret (its text as it stands, not decoded) as the key over
+these four lines, joined by `\n` without one at the end:
+
+```text
+streamtap-api/1
+<role: "app" in the app's proof, "program" in yours>
+<nonce of the program>
+<nonce of the app>
+```
+
+Check the app's proof first. When it does not fit, do not go on: something else listens on that port, or the pairing
+was revoked and the app proves the key instead of the token (then pair again). Then send yours, either with the token:
+
+```json
+{"t":"auth","proof":"<64 hex digits>"}
+```
+
+which is answered with `{"t":"ready"}`, or with the key to be paired. The whole handshake has 5 seconds.
+
+Until the proof the app says nothing but its `hello`. Whatever is wrong (a line it does not know, a wrong proof, an
+unknown id) ends the connection without a reason.
+
+## Pairing
+
+```json
+{"t":"pair","name":"my player","proof":"<64 hex digits>"}
+```
+
+`name` is what the user decides on: 1 to 40 ASCII letters, digits, spaces, `.`, `_` or `-`. The app answers
+`{"t":"pending"}` and asks the user under *Connect browser*, where the program is shown with the mark `(API)`. Then
+one of these comes, and the connection ends:
+
+| Message | Meaning |
+|---|---|
+| `{"t":"paired","client":"<32 hex digits>","token":"<64 hex digits>"}` | Keep both where only the user can read them, and connect anew with them. The token is sent this once. |
+| `{"t":"denied"}` | The user said no. |
+| `{"t":"busy"}` | Another program is asking (this comes instead of `pending`). |
+| no message | Nobody answered within 2 minutes. |
+
+Closing the connection takes the question back. A pairing holds until the user revokes it in the same place; open
+connections of the program then end within a second. The token never belongs on a command line, in a log or in a URL.
+
+## Versions
+
+- `versions` in a `hello` are the major versions an end speaks; `version` in the app's is the highest both speak. When
+  there is none, the app's `hello` holds only `versions`, and the connection ends.
+- Within a version the app only adds: fields, events, error codes, requests with a new name in `capabilities`. So
+  **ignore fields and events you do not know**. The app is strict the other way: a request with a field it does not
+  know is a `bad-request`.
+
+## Requests
+
+Every request has an `id`, a whole number of the program's choice, which the answer repeats:
+
+```json
+{"t":"ping","id":1}
+{"t":"result","id":1,"result":{}}
+{"t":"error","id":2,"code":"not-found","message":"no such session"}
+```
+
+`message` is a sentence for a person and may change; `code` is one of these:
+
+| Code | Meaning |
+|---|---|
+| `bad-request` | No request of this version (`id` is `null` when it could not be read). |
+| `not-found` | No such session or capture (any more). |
+| `drm` | The session is DRM-protected. It is never captured, whatever is set. |
+| `locked` | The user locked the source group of the session. |
+| `sink-stopped` | The sink does not run; the user starts it in the app. |
+| `failed` | It could not be done; `message` says why. |
+
+### Sessions
+
+A session is a tab of a paired browser that holds a video.
+
+```json
+{"t":"sessions","id":3}
+{"t":"result","id":3,"result":{"sink_running":true,"sessions":[{"session":"4-17","browser":"chrome","tab":17,"title":"Lecture 3","host":"video.example","active":true,"drm":false,"locked":false,"capturing":true,"captures":["1766450000_a1b2c3d4"],"codecs":["avc1.64001f","mp4a.40.2"]}]}}
+```
+
+- `session` holds as long as it is listed. A browser that connects anew brings new ones.
+- `drm`: the page uses encrypted media. Such a session is always `locked` and cannot be started.
+- `locked`: nothing of it would be captured, because of `drm` or because of the source policy.
+- `codecs` are known once media has arrived, so the list is empty before a capture.
+- `captures` are the running captures of the tab. The sink does not know tabs; they are found by site and title, so two
+  tabs of the same page can both name both.
+- There is no address of the page, only its host: an address can hold secrets of the user.
+
+### Start and stop
+
+```json
+{"t":"start","id":4,"session":"4-17"}
+{"t":"stop","id":5,"session":"4-17"}
+```
+
+An empty `result` means that the browser was asked. That it happened shows in the session (`capturing`) and in the
+events. A page that was open before may have to be loaded again until its media can be copied.
+
+### Captures
+
+```json
+{"t":"captures","id":6}
+{"t":"result","id":6,"result":{"captures":[{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":61000,"bytes":18400000,"live":false,"drm":false,"muxed":true,"source_buffers":[{"source_buffer":1,"container":"mp4","codecs":["avc1.64001f"],"bytes":17000000,"segments":31}]}]}}
+{"t":"capture","id":7,"capture":"1766450000_a1b2c3d4"}
+{"t":"result","id":7,"result":{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":61000,"bytes":18400000,"live":false,"drm":false,"muxed":true,"complete":true,"folder":"C:\\Users\\me\\captures\\1766450000_a1b2c3d4","result":"C:\\Users\\me\\captures\\1766450000_a1b2c3d4\\out.mp4","source_buffers":[{"source_buffer":1,"media_source":1,"container":"mp4","quality_changes":1,"parts":[{"part":0,"codecs":["avc1.4d401e"],"bytes":1000000,"segments":2,"start_ms":0,"end_ms":4000},{"part":1,"codecs":["avc1.64001f"],"bytes":16000000,"segments":29,"start_ms":4000,"end_ms":65000}],"gaps":[{"start_ms":30000,"end_ms":34000}]}]}}
+```
+
+`captures` lists at most the 1000 newest, the newest first. `capture` tells everything about one, running or over:
+
+- `started` is in seconds since 1970, all other times are in milliseconds of the video.
+- `live`: it still receives media.
+- `source_buffers`: the tracks of the player, as a rule one for the picture and one for the sound. `media_source`
+  tells apart what the page played one after the other (an advertisement, then the video); it can be `null`.
+- `parts`: one per quality. What follows a change of quality is a part of its own; going back continues the old one.
+  `start_ms` and `end_ms` are `null` while no segment of it has a time.
+- `quality_changes`: how often the quality changed, there and back being two.
+- `gaps`: what no part covers between the first and the last media, for example after a jump forward. `null` when the
+  segments do not say how long they are.
+- `complete`: `false` when the index is so long that only its beginning was read.
+- `result`: the finished file, or `null` until the capture was muxed (which the user does in the app).
+
+### Events
+
+```json
+{"t":"subscribe","id":8}
+```
+
+After its `result` the app sends what happens, about twice a second; there is no way to ask for less. Events come
+between the answers to other requests. What was there before is no event: subscribe first, then ask for the lists.
+
+```json
+{"t":"event","event":"session","change":"new","session":{"session":"4-17","browser":"chrome","tab":17,"title":"Lecture 3","host":"video.example","active":true,"drm":false,"locked":false,"capturing":false,"captures":[],"codecs":[]}}
+{"t":"event","event":"capture-started","capture":{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":0,"bytes":0,"live":true,"drm":false,"muxed":false,"source_buffers":[]}}
+{"t":"event","event":"quality","capture":"1766450000_a1b2c3d4","source_buffer":1,"part":1,"codecs":["avc1.64001f"]}
+{"t":"event","event":"gap","capture":"1766450000_a1b2c3d4","source_buffer":1,"start_ms":30000,"end_ms":34000}
+{"t":"event","event":"capture-ended","capture":{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":61000,"bytes":18400000,"live":false,"drm":false,"muxed":false,"source_buffers":[]}}
+```
+
+- `session`: `change` is `new`, `changed` (then with the new state) or `gone`.
+- `quality`: from here on media of `part` arrives.
+- `gap`: there is nothing between these two moments **yet**. Media that arrives later can still fill it; what is
+  missing in the end is in the answer to `capture`.
+- `capture-ended`: the connection of the page is over. No other event of this capture follows.
+
+At most 32 `quality` and 32 `gap` events per track come at a time; the answer to `capture` has them all.
+
+## What the API does not do
+
+- It does not hand out media. The files of a capture lie in its `folder`; their form is not part of this page.
+- It cannot change settings, the source policy or the pairing of a browser, start the sink, mux or delete.
+- It cannot capture DRM-protected media, and there is no request that asks for it.
+
+## Trust
+
+A program running as the same user can read the files of the app, so the pairing is no wall against malware. It keeps
+out other users of the computer and web pages, and it leaves the user the choice which program may start a capture.
+A paired program sees the titles and hosts of the tabs that hold a video, and the titles of all captures.
+
+## Checking an implementation
+
+`cargo run -p streamtap-testkit --example capture_client -- <config directory> <file for the pairing>` pairs, prints
+the lists and then the events. `check_handshake` and `check_paired` in `streamtap_testkit::api` hold the rules of this
+page as code; the tests of the app run them against the real server.

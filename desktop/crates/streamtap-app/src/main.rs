@@ -6,6 +6,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod api;
 mod captures;
 mod check_start;
 mod config;
@@ -71,7 +72,8 @@ struct Inner {
     /// Counts sink starts: output of an earlier sink process (its reader
     /// threads may still be draining) is not mixed into the new log.
     log_gen: u64,
-    /// The app's config directory (`config.json`, `pairings.json`, `bridge.json`, `devices.json`, the host manifests).
+    /// The app's config directory (`config.json`, `pairings.json`, `bridge.json`, `api.json`, `devices.json`, the host
+    /// manifests).
     config_dir: PathBuf,
     /// Pairing and tab lists of the browsers (see `hub`); has its own lock.
     hub: Arc<Hub>,
@@ -79,6 +81,8 @@ struct Inner {
     bridge: Option<hub::Server>,
     /// Why the bridge could not be opened.
     bridge_error: Option<String>,
+    /// The capture API for other programs (`docs/API.md`).
+    api: Option<api::Server>,
 }
 
 #[derive(Clone)]
@@ -99,6 +103,7 @@ impl AppState {
             let mut g = self.lock();
             // The hosts find no bridge any more; their browsers see the app close.
             g.bridge = None;
+            g.api = None;
             g.hub.close_all();
             g.stop_sink();
             g.mux_handles.drain().map(|(_, h)| h).collect()
@@ -125,6 +130,7 @@ impl Inner {
             hub,
             bridge: None,
             bridge_error: None,
+            api: None,
             config_error,
             config_access: None,
             sink: None,
@@ -637,7 +643,12 @@ async fn browser_revoke(state: State<'_, AppState>, instance: String) -> CmdResu
 fn revoke_browser(shared: &AppState, instance: &str, sink_exe: Option<PathBuf>) -> CmdResult<()> {
     let mut g = shared.lock();
     let hub = Arc::clone(&g.hub);
+    let program = hub.program_known(instance);
     hub.revoke(instance)?;
+    if program {
+        // It never had the sink's token: its connection ends, the captures and the browsers go on.
+        return Ok(());
+    }
     let new = Settings {
         token: secret::Token::generate(),
         ..g.settings.clone()
@@ -805,7 +816,17 @@ fn main() -> ExitCode {
                 Ok(server) => inner.bridge = Some(server),
                 Err(e) => inner.bridge_error = Some(e),
             }
-            app.manage(AppState(Arc::new(Mutex::new(inner))));
+            let config_dir = inner.config_dir.clone();
+            let state = AppState(Arc::new(Mutex::new(inner)));
+            let started = api::Server::start(&state, &config_dir);
+            {
+                let mut g = state.lock();
+                match started {
+                    Ok(server) => g.api = Some(server),
+                    Err(e) => sink::push_log(&mut g.log, format!("warning: {e}")),
+                }
+            }
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -846,7 +867,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    fn state(name: &str) -> (AppState, PathBuf) {
+    pub(crate) fn state(name: &str) -> (AppState, PathBuf) {
         let dir =
             std::env::temp_dir().join(format!("streamtap-app-main-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1105,7 +1126,7 @@ mod tests {
     // ---- end to end against the real sink ----
 
     /// The sink exe next to the test exe's profile directory, built first.
-    fn built_sink() -> PathBuf {
+    pub(crate) fn built_sink() -> PathBuf {
         built_bin("streamtap-sink")
     }
 
@@ -1153,7 +1174,7 @@ mod tests {
         );
     }
 
-    fn free_port() -> u16 {
+    pub(crate) fn free_port() -> u16 {
         std::net::TcpListener::bind(("127.0.0.1", 0))
             .unwrap()
             .local_addr()
@@ -1161,7 +1182,7 @@ mod tests {
             .port()
     }
 
-    fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    pub(crate) fn wait_for<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
         while std::time::Instant::now() < end {
             if let Some(v) = f() {

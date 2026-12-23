@@ -2,12 +2,16 @@
 //!
 //! Boxes, segments, wire headers and index rows as small as a test needs them; no file is read and no tool is run,
 //! so the tests of `streamtap-core` stay free of I/O and the sink's tests share the same builders.
+//!
+//! [`api`] is something else: an example client of the capture API and the checks an implementation has to pass.
 
 #![allow(
     clippy::must_use_candidate,
     clippy::missing_panics_doc,
     reason = "builders for tests: a fixture that cannot be built is a bug of the test"
 )]
+
+pub mod api;
 
 use streamtap_core::wire::{IndexRow, SegmentHeader};
 

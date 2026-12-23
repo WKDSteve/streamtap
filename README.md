@@ -65,6 +65,9 @@ streamtap/
 The programs streamtap starts (the sink, `ffmpeg`, `ffprobe`) and how each is tied to the window:
 [docs/PROCESSES.md](docs/PROCESSES.md).
 
+Other programs on the same computer can find, start, stop and follow captures through the app: [docs/API.md](docs/API.md)
+(loopback only, a pairing the user approves, example client and conformance checks in `streamtap-testkit`).
+
 ## Download and install (Windows, from a release)
 
 For private machines. **Not for a managed work machine** (no unsigned program is built, installed or

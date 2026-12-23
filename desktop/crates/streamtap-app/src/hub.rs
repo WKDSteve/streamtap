@@ -44,6 +44,8 @@ const MAX_CONNECTIONS: usize = 16;
 const KEY_TIMEOUT: Duration = Duration::from_secs(2);
 /// A connection that has not said hello by then is dropped.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The origin of a program at the capture API in the list of approvals. A browser's origin has a scheme.
+const PROGRAM_ORIGIN: &str = "program";
 /// Longest a write to a host may block.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -108,10 +110,21 @@ impl Conn {
     }
 }
 
+/// A program at the capture API that asks to be paired (see `api`).
+struct Program {
+    name: String,
+    instance: String,
+    answer: Option<bool>,
+}
+
 struct Inner {
     store: Store,
     creds: Credentials,
     conns: BTreeMap<u64, Conn>,
+    /// The programs that wait for the user, under ids of the same row as `conns`.
+    programs: BTreeMap<u64, Program>,
+    /// The paired programs that are connected, one entry per connection.
+    online: Vec<String>,
     next_id: u64,
 }
 
@@ -177,6 +190,8 @@ impl Hub {
                 token: token.clone(),
             },
             conns: BTreeMap::new(),
+            programs: BTreeMap::new(),
+            online: Vec::new(),
             next_id: 1,
         }))
     }
@@ -356,9 +371,71 @@ impl Hub {
         Err("the browser did not answer".into())
     }
 
+    /// Puts the question of a program to the user, next to those of the browsers. One at a time: None while
+    /// another one waits.
+    pub(crate) fn ask_program(&self, name: &str, instance: &str) -> Option<u64> {
+        let mut g = self.lock();
+        if !g.programs.is_empty() {
+            return None;
+        }
+        let id = g.next_id;
+        g.next_id += 1;
+        let program = Program {
+            // The name is the program's own word; the mark is the app's.
+            name: format!("{name} (API)"),
+            instance: instance.to_string(),
+            answer: None,
+        };
+        g.programs.insert(id, program);
+        Some(id)
+    }
+
+    /// What the user said so far.
+    pub(crate) fn program_answer(&self, id: u64) -> Option<bool> {
+        self.lock().programs.get(&id)?.answer
+    }
+
+    /// Takes the question back and gives the answer, if there was one.
+    pub(crate) fn forget_program(&self, id: u64) -> Option<bool> {
+        self.lock().programs.remove(&id)?.answer
+    }
+
+    /// Whether `instance` is a program the user paired and did not revoke.
+    pub(crate) fn program_known(&self, instance: &str) -> bool {
+        self.lock().store.contains(PROGRAM_ORIGIN, instance)
+    }
+
+    /// A connection of a paired program begins or ends.
+    pub(crate) fn program_online(&self, instance: &str, begins: bool) {
+        let mut g = self.lock();
+        if begins {
+            g.online.push(instance.to_string());
+        } else if let Some(i) = g.online.iter().position(|x| x == instance) {
+            g.online.swap_remove(i);
+        }
+    }
+
     /// The user's answer to a pending pairing.
     pub(crate) fn decide(&self, id: u64, approve: bool) -> Result<(), String> {
         let mut g = self.lock();
+        if let Some(p) = g.programs.get(&id) {
+            if p.answer.is_some() {
+                return Err("already answered".into());
+            }
+            let approval = Approval {
+                origin: PROGRAM_ORIGIN.into(),
+                instance: p.instance.clone(),
+                browser: p.name.clone(),
+                approved_at: now_secs(),
+            };
+            if approve {
+                g.store.add(approval)?;
+            }
+            if let Some(p) = g.programs.get_mut(&id) {
+                p.answer = Some(approve);
+            }
+            return Ok(());
+        }
         let creds = g.creds.clone();
         let who = match g.conns.get(&id) {
             Some(c) if c.approved => return Err("already approved".into()),
@@ -491,6 +568,20 @@ impl Hub {
                     sources: c.sources.clone(),
                 })
             })
+            .chain(
+                g.programs
+                    .iter()
+                    .filter(|(_, p)| p.answer.is_none())
+                    .map(|(id, p)| ConnView {
+                        id: *id,
+                        browser: p.name.clone(),
+                        version: String::new(),
+                        profile: short(&p.instance),
+                        approved: false,
+                        tabs: Vec::new(),
+                        sources: None,
+                    }),
+            )
             .collect();
         let approvals = g
             .store
@@ -501,10 +592,10 @@ impl Hub {
                 profile: short(&a.instance),
                 browser: a.browser.clone(),
                 approved_at: a.approved_at,
-                connected: g
-                    .conns
-                    .values()
-                    .any(|c| c.who.as_ref().is_some_and(|w| w.instance == a.instance)),
+                connected: g.online.contains(&a.instance)
+                    || g.conns
+                        .values()
+                        .any(|c| c.who.as_ref().is_some_and(|w| w.instance == a.instance)),
             })
             .collect();
         HubView {
@@ -559,11 +650,15 @@ impl Drop for Server {
     }
 }
 
-/// Reads one line of the handshake: at most `auth::MAX_AUTH_LINE` bytes and
-/// until `deadline` in total, not per read, so a client that trickles in a
-/// byte now and then is cut off as well. None for a timeout, a closed or
-/// failed connection, a line that is too long or one without its end.
-fn read_auth_line(lines: &mut BufReader<TcpStream>, deadline: Instant) -> Option<Vec<u8>> {
+/// Reads one line of a handshake: at most `max` bytes and until `deadline` in
+/// total, not per read, so a client that trickles in a byte now and then is
+/// cut off as well. None for a timeout, a closed or failed connection, a line
+/// that is too long or one without its end.
+pub(crate) fn read_line_until(
+    lines: &mut BufReader<TcpStream>,
+    max: usize,
+    deadline: Instant,
+) -> Option<Vec<u8>> {
     let mut line = Vec::new();
     loop {
         let left = deadline
@@ -578,7 +673,7 @@ fn read_auth_line(lines: &mut BufReader<TcpStream>, deadline: Instant) -> Option
             .iter()
             .position(|&b| b == b'\n')
             .map_or((buf.len(), false), |i| (i, true));
-        if line.len() + take > auth::MAX_AUTH_LINE {
+        if line.len() + take > max {
             return None;
         }
         line.extend_from_slice(&buf[..take]);
@@ -598,7 +693,7 @@ fn read_auth_line(lines: &mut BufReader<TcpStream>, deadline: Instant) -> Option
 /// app's answer tells a stranger nothing it could use: it holds for these two
 /// nonces and for the app's role only.
 fn prove_and_check(lines: &mut BufReader<TcpStream>, key: &Token, deadline: Instant) -> bool {
-    let Some(first) = read_auth_line(lines, deadline) else {
+    let Some(first) = read_line_until(lines, auth::MAX_AUTH_LINE, deadline) else {
         return false;
     };
     let Some(host_nonce) = auth::parse_greeting(&first) else {
@@ -612,7 +707,7 @@ fn prove_and_check(lines: &mut BufReader<TcpStream>, key: &Token, deadline: Inst
     if out.write_all(answer.as_bytes()).is_err() || out.flush().is_err() {
         return false;
     }
-    read_auth_line(lines, deadline)
+    read_line_until(lines, auth::MAX_AUTH_LINE, deadline)
         .as_deref()
         .and_then(|l| std::str::from_utf8(l).ok())
         .is_some_and(|claimed| {

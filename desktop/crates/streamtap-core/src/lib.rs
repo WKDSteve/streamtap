@@ -8,6 +8,7 @@
 //! - [`dedupe`]: has this media segment been written before.
 //! - [`parts`]: which `MediaSource` and which part of a `SourceBuffer` is muxed.
 //! - [`timeline`]: offsets, the sequence-mode layout, the order of a part, coverage and gaps.
+//! - [`overview`]: what a capture holds, for a program outside: parts, changes of quality, gaps.
 //! - [`splice`]: the pieces of a `SourceBuffer` whose quality changed.
 
 #![allow(
@@ -19,6 +20,7 @@
 
 pub mod dedupe;
 pub mod fmp4;
+pub mod overview;
 pub mod parts;
 pub mod splice;
 pub mod timeline;

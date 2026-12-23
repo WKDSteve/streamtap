@@ -1,0 +1,1206 @@
+//! The capture API: how another program on this computer finds, starts, stops and follows captures (`docs/API.md`).
+//!
+//! A loopback socket of its own, one JSON object per line. `api.json` names the port and a key, both new at each start;
+//! only a program that proves the key may ask to be paired, and only the user pairs it (the same question and the same
+//! list as for a browser). A paired program gets an id and a token of its own and proves the token over fresh nonces
+//! on every connection. Before that proof the app says nothing but its half of the handshake.
+//!
+//! The token of a program is derived from a secret that stays in `api-secret.json`, so no list of tokens is kept: the
+//! approvals (`pairings.json`) hold the ids, and an id that is not there (any more) is nobody.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+use streamtap_core::overview::{codecs, overview, BufferView};
+use streamtap_core::wire::IndexRow;
+use streamtap_host::auth::{self, Role};
+use streamtap_host::framing::read_line;
+use streamtap_host::proto::SourceState;
+
+use crate::captures::{self, CaptureInfo};
+use crate::hub::{read_line_until, Hub};
+use crate::paths;
+use crate::secret::Token;
+use crate::AppState;
+
+/// The versions this app speaks.
+const VERSIONS: [u32; 1] = [1];
+/// What a program can ask for, by name: a later version of the app adds names, it does not take one away.
+const CAPABILITIES: [&str; 4] = ["sessions", "control", "events", "captures"];
+/// Port and key for the programs of this user.
+pub(crate) const API_FILE: &str = "api.json";
+/// What the tokens are derived from; for the app only.
+pub(crate) const SECRET_FILE: &str = "api-secret.json";
+/// Connections at once.
+const MAX_CONNECTIONS: usize = 8;
+/// Longest line a program may send.
+const MAX_LINE: usize = 4096;
+/// The whole handshake has to be over by then.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the question to the user stays open.
+const PAIR_TIMEOUT: Duration = Duration::from_secs(120);
+/// Longest a write may block: a program that does not read is dropped.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How often a connection looks for news, and whether its program is still paired.
+const TICK: Duration = Duration::from_millis(500);
+/// The list of captures is read from disk at most this often, however many ask.
+const LIST_AGE: Duration = Duration::from_millis(400);
+/// Most of an index that is read; what lies behind it is left out and the answer says so.
+const MAX_INDEX: u64 = 32 * 1024 * 1024;
+/// Events of one kind for one `SourceBuffer` in one tick: a page can switch as often as it likes.
+const MAX_EVENTS: usize = 32;
+const MAX_NAME: usize = 40;
+
+/// The first two lines of a program.
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case", deny_unknown_fields)]
+enum Opening {
+    Hello {
+        versions: Vec<u32>,
+        nonce: String,
+        #[serde(default)]
+        client: Option<String>,
+    },
+    Auth {
+        proof: String,
+    },
+    Pair {
+        name: String,
+        proof: String,
+    },
+}
+
+/// What a paired program may ask.
+#[derive(Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case", deny_unknown_fields)]
+enum Request {
+    Ping { id: u64 },
+    Sessions { id: u64 },
+    Start { id: u64, session: String },
+    Stop { id: u64, session: String },
+    Captures { id: u64 },
+    Capture { id: u64, capture: String },
+    Subscribe { id: u64 },
+}
+
+/// Why a request was refused: a word for the program and a sentence for its user.
+struct Refusal(&'static str, String);
+
+type Answer = Result<Value, Refusal>;
+
+fn refuse(code: &'static str, message: impl Into<String>) -> Refusal {
+    Refusal(code, message.into())
+}
+
+/// A name a program gives itself: it is what the user decides on, so plain ASCII that cannot pretend much.
+fn name_ok(name: &str) -> bool {
+    (1..=MAX_NAME).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+        && name.trim() == name
+}
+
+/// The rows of one index, read on from where the last look ended.
+#[derive(Default)]
+struct Rows {
+    pos: u64,
+    rows: Vec<IndexRow>,
+}
+
+impl Rows {
+    /// Reads what the index gained; whether all of it was read.
+    fn update(&mut self, path: &Path) -> bool {
+        let Ok(mut f) = File::open(path) else {
+            return true;
+        };
+        let len = f.metadata().map_or(0, |m| m.len());
+        if len < self.pos {
+            *self = Self::default();
+        }
+        let room = MAX_INDEX.saturating_sub(self.pos);
+        let mut data = Vec::new();
+        if f.seek(SeekFrom::Start(self.pos)).is_err()
+            || f.take(room).read_to_end(&mut data).is_err()
+        {
+            return false;
+        }
+        let end = data.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        // A line that is no row (a crash in the middle of a write) is left out, as the mux does.
+        self.rows.extend(
+            data[..end]
+                .split(|b| *b == b'\n')
+                .filter_map(|l| serde_json::from_slice::<IndexRow>(l).ok()),
+        );
+        self.pos += end as u64;
+        len <= MAX_INDEX
+    }
+}
+
+struct Shared {
+    state: AppState,
+    hub: Arc<Hub>,
+    key: Token,
+    secret: Token,
+    open: AtomicUsize,
+    list: Mutex<Option<(Instant, Arc<Vec<CaptureInfo>>)>>,
+}
+
+/// The listening side. Dropping it removes `api.json`, so nobody looks for a dead port.
+pub(crate) struct Server {
+    file: PathBuf,
+    #[cfg(test)]
+    pub(crate) port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.file);
+    }
+}
+
+/// Writes `value` to `file` through a temporary one; on Unix nobody but the user can read it.
+fn write_private(file: &Path, value: &Value) -> Result<(), String> {
+    let tmp = file.with_extension("json.tmp");
+    let write = || -> std::io::Result<()> {
+        let _ = fs::remove_file(&tmp);
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .open(&tmp)?
+            .write_all(value.to_string().as_bytes())?;
+        fs::rename(&tmp, file)
+    };
+    write().map_err(|e| format!("cannot write {}: {e}", file.display()))
+}
+
+/// The secret of this installation, made on first use. A file that cannot be read is an error and stays as it is: a
+/// new secret would unpair every program without a word.
+fn load_secret(dir: &Path) -> Result<Token, String> {
+    let file = dir.join(SECRET_FILE);
+    match fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| Some(v.get("secret")?.as_str()?.to_owned()))
+            .filter(|s| auth::is_nonce(s))
+            .map(Token::from)
+            .ok_or_else(|| format!("{} holds no secret", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let secret = auth::nonce().map_err(|e| e.to_string())?;
+            write_private(&file, &json!({ "secret": secret }))?;
+            Ok(Token::from(secret))
+        }
+        Err(e) => Err(format!("cannot read {}: {e}", file.display())),
+    }
+}
+
+impl Server {
+    /// Listens on a loopback port of the system's choosing and names it in `dir/api.json`.
+    pub(crate) fn start(state: &AppState, dir: &Path) -> Result<Self, String> {
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .map_err(|e| format!("cannot open the capture API: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let secret = load_secret(dir)?;
+        let key = auth::nonce().map_err(|e| e.to_string())?;
+        let file = dir.join(API_FILE);
+        write_private(&file, &json!({ "port": port, "key": key }))?;
+        let hub = Arc::clone(&state.lock().hub);
+        let shared = Arc::new(Shared {
+            state: state.clone(),
+            hub,
+            key: Token::from(key),
+            secret,
+            open: AtomicUsize::new(0),
+            list: Mutex::new(None),
+        });
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    let slot = Slot(&shared.open);
+                    if slot.0.fetch_add(1, Ordering::SeqCst) < MAX_CONNECTIONS {
+                        serve(&shared, &stream);
+                    }
+                    let _ = stream.shutdown(Shutdown::Both);
+                });
+            }
+        });
+        Ok(Self {
+            file,
+            #[cfg(test)]
+            port,
+        })
+    }
+}
+
+/// A connection's place; freed when its thread ends.
+struct Slot<'a>(&'a AtomicUsize);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn send(mut to: &TcpStream, msg: &Value) -> bool {
+    let mut line = msg.to_string().into_bytes();
+    line.push(b'\n');
+    to.write_all(&line).and_then(|()| to.flush()).is_ok()
+}
+
+/// The handshake, then the questions. Whoever proves nothing gets no word but the app's `hello`.
+fn serve(api: &Arc<Shared>, stream: &TcpStream) {
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    let Ok(reader) = stream.try_clone() else {
+        return;
+    };
+    let mut lines = BufReader::new(reader);
+    let until = Instant::now() + HANDSHAKE_TIMEOUT;
+    let mut opening = || {
+        read_line_until(&mut lines, MAX_LINE, until)
+            .and_then(|l| serde_json::from_slice::<Opening>(&l).ok())
+    };
+    let Some(Opening::Hello {
+        versions,
+        nonce,
+        client,
+    }) = opening()
+    else {
+        return;
+    };
+    if !auth::is_nonce(&nonce) {
+        return;
+    }
+    let Some(version) = VERSIONS.iter().rev().find(|v| versions.contains(v)) else {
+        send(stream, &json!({ "t": "hello", "versions": VERSIONS }));
+        return;
+    };
+    // An id nobody has is answered like no id at all: the program sees that the proof is not made with its token.
+    let client = client.filter(|c| api.hub.program_known(c));
+    let secret = client.as_ref().map_or_else(
+        || api.key.clone(),
+        |c| Token::from(auth::derive(api.secret.expose(), c)),
+    );
+    let Ok(own) = auth::nonce() else { return };
+    let hello = json!({
+        "t": "hello",
+        "versions": VERSIONS,
+        "version": version,
+        "app": env!("CARGO_PKG_VERSION"),
+        "capabilities": CAPABILITIES,
+        "nonce": own,
+        "proof": auth::proof(secret.expose(), Role::ApiApp, &nonce, &own),
+    });
+    if !send(stream, &hello) {
+        return;
+    }
+    let proves =
+        |claimed: &str| auth::proves(secret.expose(), Role::ApiProgram, &nonce, &own, claimed);
+    match (opening(), client) {
+        (Some(Opening::Auth { proof }), Some(client)) if proves(&proof) => {
+            converse(api, stream, &mut lines, &client);
+        }
+        (Some(Opening::Pair { name, proof }), None) if proves(&proof) && name_ok(&name) => {
+            pair(api, stream, &name);
+        }
+        _ => {}
+    }
+}
+
+/// Asks the user and tells the program what they said. It ends with the connection: a paired program connects anew.
+fn pair(api: &Shared, stream: &TcpStream, name: &str) {
+    let Ok(id) = auth::nonce().map(|n| n[..32].to_owned()) else {
+        return;
+    };
+    let Some(question) = api.hub.ask_program(name, &id) else {
+        send(stream, &json!({ "t": "busy" }));
+        return;
+    };
+    let mut answer = None;
+    if send(stream, &json!({ "t": "pending" })) {
+        let until = Instant::now() + PAIR_TIMEOUT;
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+        while Instant::now() < until {
+            answer = api.hub.program_answer(question);
+            // The program has nothing to say now: a byte or the end of the stream withdraws the question.
+            let quiet = matches!(stream.peek(&mut [0u8; 1]), Err(e) if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ));
+            if answer.is_some() || !quiet {
+                break;
+            }
+        }
+    }
+    // An answer given in the last moment counts: `forget` returns it.
+    match api.hub.forget_program(question).or(answer) {
+        Some(true) => {
+            let token = auth::derive(api.secret.expose(), &id);
+            send(
+                stream,
+                &json!({ "t": "paired", "client": id, "token": token }),
+            );
+        }
+        Some(false) => {
+            send(stream, &json!({ "t": "denied" }));
+        }
+        None => {}
+    }
+}
+
+/// Answers a paired program until it goes or loses its pairing.
+fn converse(api: &Arc<Shared>, stream: &TcpStream, lines: &mut BufReader<TcpStream>, client: &str) {
+    let _online = Online::new(&api.hub, client);
+    // Windows keeps the time limits of a socket per handle: each is set on the clone it is meant for.
+    let _ = lines.get_ref().set_read_timeout(None);
+    let Ok(out) = stream.try_clone() else { return };
+    let _ = out.set_write_timeout(Some(WRITE_TIMEOUT));
+    // Answers and events come from two threads; a line is written whole.
+    let out = Arc::new(Mutex::new(out));
+    let say = |msg: &Value| send(&out.lock().unwrap_or_else(PoisonError::into_inner), msg);
+    if !say(&json!({ "t": "ready" })) {
+        return;
+    }
+    let news: Arc<Mutex<Option<News>>> = Arc::default();
+    let over = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let (api, out, news, over) = (
+            Arc::clone(api),
+            Arc::clone(&out),
+            Arc::clone(&news),
+            Arc::clone(&over),
+        );
+        let client = client.to_owned();
+        std::thread::spawn(move || watch(&api, &client, &out, &news, &over))
+    };
+    while let Ok(Some(line)) = read_line(lines, MAX_LINE) {
+        if !api.hub.program_known(client) {
+            break;
+        }
+        let (id, answer) = match serde_json::from_slice::<Request>(&line) {
+            Ok(request) => api.answer(request, &news),
+            Err(e) => {
+                let id = serde_json::from_slice::<Value>(&line)
+                    .ok()
+                    .and_then(|v| v.get("id")?.as_u64());
+                (id, Err(refuse("bad-request", e.to_string())))
+            }
+        };
+        let msg = match answer {
+            Ok(result) => json!({ "t": "result", "id": id, "result": result }),
+            Err(Refusal(code, message)) => {
+                json!({ "t": "error", "id": id, "code": code, "message": message })
+            }
+        };
+        if !say(&msg) {
+            break;
+        }
+    }
+    over.store(true, Ordering::SeqCst);
+    let _ = watcher.join();
+}
+
+/// Marks a program as connected while its connection lives.
+struct Online<'a>(&'a Hub, &'a str);
+
+impl<'a> Online<'a> {
+    fn new(hub: &'a Hub, client: &'a str) -> Self {
+        hub.program_online(client, true);
+        Self(hub, client)
+    }
+}
+
+impl Drop for Online<'_> {
+    fn drop(&mut self) {
+        self.0.program_online(self.1, false);
+    }
+}
+
+/// Every tick: ends the connection of a program that was revoked, and tells a subscriber the news.
+fn watch(
+    api: &Shared,
+    client: &str,
+    out: &Mutex<TcpStream>,
+    news: &Mutex<Option<News>>,
+    over: &AtomicBool,
+) {
+    while !over.load(Ordering::SeqCst) {
+        std::thread::sleep(TICK);
+        let mut alive = api.hub.program_known(client);
+        if alive {
+            // Held while they are sent, so the answer to `subscribe` is never behind the first event.
+            let mut news = news.lock().unwrap_or_else(PoisonError::into_inner);
+            let events = news.as_mut().map_or_else(Vec::new, |n| n.look(api));
+            let out = out.lock().unwrap_or_else(PoisonError::into_inner);
+            alive = events.iter().all(|e| send(&out, e));
+        }
+        if !alive {
+            let _ = out
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .shutdown(Shutdown::Both);
+            return;
+        }
+    }
+}
+
+fn text(value: &str, max: usize) -> String {
+    captures::display_text(value, max)
+}
+
+fn codecs_of(mime: &str) -> Vec<String> {
+    codecs(&text(mime, 200))
+}
+
+fn ms(us: i64) -> i64 {
+    us / 1000
+}
+
+/// What the list of captures says about one of them.
+fn summary(c: &CaptureInfo) -> Value {
+    let buffers: Vec<Value> = c
+        .source_buffers
+        .iter()
+        .map(|b| {
+            json!({
+                "source_buffer": b.sb,
+                "container": text(&b.kind, 20),
+                "codecs": codecs_of(&b.mime),
+                "bytes": b.bytes,
+                "segments": b.segments,
+            })
+        })
+        .collect();
+    json!({
+        "capture": c.id,
+        "title": c.title,
+        "host": c.host,
+        "started": c.started,
+        "duration_ms": c.duration_ms,
+        "bytes": c.bytes,
+        "live": c.live,
+        "drm": c.drm,
+        "muxed": c.muxed,
+        "source_buffers": buffers,
+    })
+}
+
+/// One `SourceBuffer` with its parts and gaps.
+fn detail(b: &BufferView) -> Value {
+    let parts: Vec<Value> = b
+        .parts
+        .iter()
+        .map(|p| {
+            json!({
+                "part": p.part,
+                "codecs": codecs_of(&p.mime),
+                "bytes": p.bytes,
+                "segments": p.segments,
+                "start_ms": p.range.map(|r| ms(r.0)),
+                "end_ms": p.range.map(|r| ms(r.1)),
+            })
+        })
+        .collect();
+    let gaps: Option<Vec<Value>> = b.gaps.as_ref().map(|g| {
+        g.iter()
+            .map(|(from, to)| json!({ "start_ms": ms(*from), "end_ms": ms(*to) }))
+            .collect()
+    });
+    json!({
+        "source_buffer": b.sb,
+        "media_source": b.ms,
+        "container": text(&b.kind, 20),
+        "parts": parts,
+        "quality_changes": b.order.len().saturating_sub(1),
+        "gaps": gaps,
+    })
+}
+
+impl Shared {
+    fn sink_runs(&self) -> bool {
+        let mut g = self.state.lock();
+        g.refresh_sink();
+        g.sink_running()
+    }
+
+    fn captures(&self) -> Arc<Vec<CaptureInfo>> {
+        let mut list = self.list.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, seen)) = list.as_ref().filter(|(at, _)| at.elapsed() < LIST_AGE) {
+            return Arc::clone(seen);
+        }
+        let mut g = self.state.lock();
+        g.refresh_sink();
+        let (root, run) = (g.settings.captures_dir.clone(), g.sink_run());
+        let seen = captures::scan(&root, &mut g.index_cache, run, SystemTime::now());
+        let seen = Arc::new(seen.unwrap_or_default());
+        *list = Some((Instant::now(), Arc::clone(&seen)));
+        seen
+    }
+
+    /// The tabs of the paired browsers that hold a video, by id. A capture is not told which tab it came from, so
+    /// the running ones are found by site and title.
+    fn sessions(&self) -> BTreeMap<String, Value> {
+        let captures = self.captures();
+        let mut out = BTreeMap::new();
+        for c in self.hub.view().connections.iter().filter(|c| c.approved) {
+            for t in &c.tabs {
+                let title = text(&t.title, 300);
+                let running: Vec<&CaptureInfo> = captures
+                    .iter()
+                    .filter(|x| t.tapping && x.live && x.host == t.host)
+                    .filter(|x| x.title.trim().starts_with(title.trim()))
+                    .collect();
+                let mut found: Vec<String> = Vec::new();
+                for codec in running
+                    .iter()
+                    .flat_map(|x| &x.source_buffers)
+                    .flat_map(|b| codecs_of(&b.mime))
+                {
+                    if !found.contains(&codec) {
+                        found.push(codec);
+                    }
+                }
+                let source = t.source.as_ref();
+                let locked = t.drm || source.is_some_and(|s| s.state == SourceState::Locked);
+                let id = format!("{}-{}", c.id, t.id);
+                let session = json!({
+                    "session": id,
+                    "browser": c.browser,
+                    "tab": t.id,
+                    "title": title,
+                    "host": t.host,
+                    "active": t.active,
+                    "drm": t.drm,
+                    "locked": locked,
+                    "capturing": t.tapping,
+                    "captures": running.iter().map(|x| &x.id).collect::<Vec<_>>(),
+                    "codecs": found,
+                });
+                out.insert(id, session);
+            }
+        }
+        out
+    }
+
+    fn switch(&self, session: &str, on: bool) -> Answer {
+        let gone = || refuse("not-found", "no such session");
+        let (conn, tab) = session.split_once('-').ok_or_else(gone)?;
+        let conn: u64 = conn.parse().map_err(|_| gone())?;
+        let tab: u32 = tab.parse().map_err(|_| gone())?;
+        let sessions = self.sessions();
+        let known = sessions.get(session).ok_or_else(gone)?;
+        if on {
+            if known["drm"] == true {
+                return Err(refuse(
+                    "drm",
+                    "this session is DRM-protected and never captured",
+                ));
+            }
+            if known["locked"] == true {
+                return Err(refuse(
+                    "locked",
+                    "the source group of this session is locked in the app",
+                ));
+            }
+            if !self.sink_runs() {
+                return Err(refuse("sink-stopped", "the sink is not running"));
+            }
+        }
+        self.hub
+            .request_tap(conn, tab, on)
+            .map_err(|e| refuse("failed", e))?;
+        Ok(json!({}))
+    }
+
+    fn capture(&self, id: &str) -> Answer {
+        let gone = || refuse("not-found", "no such capture");
+        let list = self.captures();
+        let info = list.iter().find(|c| c.id == id).ok_or_else(gone)?;
+        let root = self.state.lock().settings.captures_dir.clone();
+        let dir = paths::resolve_capture(&root, id).map_err(|_| gone())?;
+        let mut rows = Rows::default();
+        let complete = rows.update(&dir.join("index.jsonl"));
+        let mut out = summary(info);
+        out["source_buffers"] = overview(&rows.rows).iter().map(detail).collect();
+        out["complete"] = complete.into();
+        out["folder"] = dir.display().to_string().into();
+        out["result"] = paths::result_file(&dir)
+            .map(|(file, _)| file.display().to_string())
+            .into();
+        Ok(out)
+    }
+
+    fn answer(&self, request: Request, news: &Mutex<Option<News>>) -> (Option<u64>, Answer) {
+        match request {
+            Request::Ping { id } => (Some(id), Ok(json!({}))),
+            Request::Sessions { id } => {
+                let sessions: Vec<Value> = self.sessions().into_values().collect();
+                let sink = self.sink_runs();
+                (
+                    Some(id),
+                    Ok(json!({ "sink_running": sink, "sessions": sessions })),
+                )
+            }
+            Request::Start { id, session } => (Some(id), self.switch(&session, true)),
+            Request::Stop { id, session } => (Some(id), self.switch(&session, false)),
+            Request::Captures { id } => {
+                let list: Vec<Value> = self.captures().iter().map(summary).collect();
+                (Some(id), Ok(json!({ "captures": list })))
+            }
+            Request::Capture { id, capture } => (Some(id), self.capture(&capture)),
+            Request::Subscribe { id } => {
+                let mut news = news.lock().unwrap_or_else(PoisonError::into_inner);
+                if news.is_none() {
+                    *news = Some(News::now(self));
+                }
+                (Some(id), Ok(json!({})))
+            }
+        }
+    }
+}
+
+/// What a subscriber was told already.
+struct News {
+    sessions: BTreeMap<String, Value>,
+    /// Every capture seen so far; one that is live with what is known of it.
+    captures: HashMap<String, Option<Live>>,
+}
+
+/// A running capture as the subscriber knows it.
+#[derive(Default)]
+struct Live {
+    rows: Rows,
+    /// Per `SourceBuffer`: the runs of media and the starts of the gaps that were told.
+    told: HashMap<u32, (usize, HashSet<i64>)>,
+}
+
+impl Live {
+    fn look(&mut self, id: &str, dir: &Path) -> Vec<Value> {
+        self.rows.update(&dir.join("index.jsonl"));
+        let mut events = Vec::new();
+        for b in overview(&self.rows.rows) {
+            let (runs, gaps) = self.told.entry(b.sb).or_default();
+            // The first run is the start, not a change.
+            for part in b.order.iter().skip((*runs).max(1)).take(MAX_EVENTS) {
+                let mime = b.parts.iter().find(|p| p.part == *part);
+                events.push(json!({
+                    "t": "event", "event": "quality", "capture": id, "source_buffer": b.sb,
+                    "part": part, "codecs": codecs_of(mime.map_or("", |p| &p.mime)),
+                }));
+            }
+            *runs = b.order.len();
+            let mut left = MAX_EVENTS;
+            for (from, to) in b.gaps.unwrap_or_default() {
+                if gaps.insert(from) && left > 0 {
+                    left -= 1;
+                    events.push(json!({
+                        "t": "event", "event": "gap", "capture": id, "source_buffer": b.sb,
+                        "start_ms": ms(from), "end_ms": ms(to),
+                    }));
+                }
+            }
+        }
+        events
+    }
+}
+
+impl News {
+    /// The state a subscription begins with: only what changes after it is an event.
+    fn now(api: &Shared) -> Self {
+        let mut news = Self {
+            sessions: BTreeMap::new(),
+            captures: HashMap::new(),
+        };
+        // What is over is known and done; what runs is read, so its past makes no events.
+        for c in api.captures().iter().filter(|c| !c.live) {
+            news.captures.insert(c.id.clone(), None);
+        }
+        let _ = news.look(api);
+        news
+    }
+
+    /// The events since the last look.
+    fn look(&mut self, api: &Shared) -> Vec<Value> {
+        let mut events = Vec::new();
+        let sessions = api.sessions();
+        let mut say = |change: &str, session: &Value| {
+            events.push(
+                json!({ "t": "event", "event": "session", "change": change, "session": session }),
+            );
+        };
+        for (id, session) in &sessions {
+            match self.sessions.get(id) {
+                None => say("new", session),
+                Some(before) if before != session => say("changed", session),
+                Some(_) => {}
+            }
+        }
+        for (id, session) in &self.sessions {
+            if !sessions.contains_key(id) {
+                say("gone", session);
+            }
+        }
+        self.sessions = sessions;
+
+        let root = api.state.lock().settings.captures_dir.clone();
+        let list = api.captures();
+        // The oldest first, as they happened.
+        for c in list.iter().rev() {
+            let new = !self.captures.contains_key(&c.id);
+            let known = self
+                .captures
+                .entry(c.id.clone())
+                .or_insert_with(|| Some(Live::default()));
+            let Some(live) = known else { continue };
+            if new {
+                events.push(
+                    json!({ "t": "event", "event": "capture-started", "capture": summary(c) }),
+                );
+            }
+            if let Ok(dir) = paths::resolve_capture(&root, &c.id) {
+                events.extend(live.look(&c.id, &dir));
+            }
+            if !c.live {
+                *known = None;
+                events
+                    .push(json!({ "t": "event", "event": "capture-ended", "capture": summary(c) }));
+            }
+        }
+        self.captures
+            .retain(|id, _| list.iter().any(|c| c.id == *id));
+        events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{built_sink, free_port, state, wait_for};
+    use streamtap_host::proto::{HostMsg, TabInfo, TabSource, ALLOWED_ORIGIN};
+    use streamtap_testkit::api::{
+        check_handshake, check_paired, pair, Client, Endpoint, Pairing, Wire,
+    };
+
+    /// A server of its own with a config directory of its own.
+    fn api(name: &str) -> (AppState, PathBuf, Server, Endpoint) {
+        let (st, dir) = state(name);
+        let server = Server::start(&st, &dir).unwrap();
+        let at = Endpoint::read(&dir).unwrap();
+        assert_eq!(at.port, server.port);
+        (st, dir, server, at)
+    }
+
+    fn hub(st: &AppState) -> Arc<Hub> {
+        Arc::clone(&st.lock().hub)
+    }
+
+    /// The question that waits for the user.
+    fn question(st: &AppState) -> (u64, String) {
+        wait_for("the question", || {
+            let view = hub(st).view();
+            let c = view.connections.iter().find(|c| !c.approved)?;
+            Some((c.id, c.browser.clone()))
+        })
+    }
+
+    /// Pairs a program through the socket, with the answer of the user.
+    fn paired(st: &AppState, at: &Endpoint, yes: bool) -> std::io::Result<Pairing> {
+        let at = at.clone();
+        let program = std::thread::spawn(move || pair(&at, "my player"));
+        let (id, name) = question(st);
+        assert_eq!(name, "my player (API)", "the user sees who asks");
+        hub(st).decide(id, yes).unwrap();
+        program.join().unwrap()
+    }
+
+    /// What the browser was sent.
+    #[derive(Clone, Default)]
+    struct Browser(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Browser {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Browser {
+        fn taps(&self) -> Vec<HostMsg> {
+            String::from_utf8(self.0.lock().unwrap().clone())
+                .unwrap()
+                .lines()
+                .map(|l| HostMsg::parse(l.as_bytes()).unwrap())
+                .filter(|m| matches!(m, HostMsg::Tap { .. }))
+                .collect()
+        }
+    }
+
+    fn tab(id: u32, drm: bool, state: SourceState) -> TabInfo {
+        TabInfo {
+            id,
+            title: format!("Tab {id}"),
+            host: "video.example".into(),
+            favicon: None,
+            drm,
+            tapping: false,
+            active: false,
+            source: Some(TabSource { group: None, state }),
+        }
+    }
+
+    /// A paired browser with three tabs: a free one, a protected one and one of a locked group.
+    fn browser(st: &AppState) -> (u64, Browser) {
+        let hub = hub(st);
+        let out = Browser::default();
+        let id = hub.attach(Box::new(out.clone()), Box::new(|| {})).unwrap();
+        hub.hello(id, ALLOWED_ORIGIN, "abcd1234-ef", "chrome", "0.3.0");
+        hub.decide(id, true).unwrap();
+        hub.tabs(
+            id,
+            vec![
+                tab(1, false, SourceState::Unknown),
+                tab(2, true, SourceState::Unknown),
+                tab(3, false, SourceState::Locked),
+            ],
+        );
+        (id, out)
+    }
+
+    /// Writes a capture as the sink of process `pid` does.
+    fn write_capture(root: &Path, id: &str, pid: u32, state: &str, index: &str) {
+        let dir = root.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let started: u64 = id.split('_').next().unwrap().parse().unwrap();
+        let meta = json!({
+            "url": "https://video.example/watch?secret=1", "title": "Tab 1", "started": started,
+            "state": state, "sink_pid": pid,
+        });
+        fs::write(dir.join("index.jsonl"), index).unwrap();
+        fs::write(dir.join("session.json"), meta.to_string()).unwrap();
+    }
+
+    fn line(part: u32, start: u64, init: bool) -> String {
+        json!({
+            "sb": 1, "ms": 1, "part": part, "offset": start, "len": 100, "is_init": init,
+            "tfdt": if init { None } else { Some(start) }, "timescale": 1000, "dur": 2000,
+            "mime": format!("video/mp4; codecs=\"avc1.{part}\""), "kind": "mp4",
+        })
+        .to_string()
+            + "\n"
+    }
+
+    #[test]
+    fn the_handshake_holds_the_rules_of_the_page() {
+        let (_st, dir, server, at) = api("api-handshake");
+        check_handshake(&at).unwrap();
+        drop(server);
+        assert!(!dir.join(API_FILE).exists(), "nobody looks for a dead port");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_program_is_paired_by_the_user_and_may_then_ask() {
+        let (st, dir, server, at) = api("api-paired");
+        browser(&st);
+        write_capture(
+            &st.lock().settings.captures_dir.clone(),
+            "1730000000_done",
+            1,
+            "ended",
+            &[line(0, 0, true), line(0, 0, false), line(1, 8000, false)].concat(),
+        );
+        let first = paired(&st, &at, true).unwrap();
+        check_paired(&at, &first).unwrap();
+
+        let mut c = Client::connect(&at, &first).unwrap();
+        let whole = c
+            .ask(json!({ "t": "capture", "capture": "1730000000_done" }))
+            .unwrap();
+        let buffer = &whole["result"]["source_buffers"][0];
+        assert_eq!(
+            buffer["gaps"],
+            json!([{ "start_ms": 2000, "end_ms": 8000 }])
+        );
+        assert_eq!(buffer["quality_changes"], 1);
+        assert_eq!(buffer["parts"][1]["codecs"], json!(["avc1.1"]));
+        assert!(
+            !whole.to_string().contains("secret"),
+            "no address of the page: {whole}"
+        );
+
+        // After a restart of the app the port and the key are new, the pairing holds.
+        drop(server);
+        let _server = Server::start(&st, &dir).unwrap();
+        let new = Endpoint::read(&dir).unwrap();
+        assert_ne!(new.key, at.key);
+        assert!(Client::connect(&new, &first).is_ok());
+        // Another token, or the token of another program, opens nothing.
+        let second = paired(&st, &new, true).unwrap();
+        for token in [second.token.clone(), new.key.clone()] {
+            let forged = Pairing {
+                token,
+                ..first.clone()
+            };
+            assert!(Client::connect(&new, &forged).is_err());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn revoking_a_program_ends_its_connection_and_leaves_the_sinks_token() {
+        let (st, dir, _server, at) = api("api-revoked");
+        let one = paired(&st, &at, true).unwrap();
+        let other = paired(&st, &at, true).unwrap();
+        let mut c = Client::connect(&at, &one).unwrap();
+        let mut stays = Client::connect(&at, &other).unwrap();
+        let shown = |instance: &str| {
+            let view = hub(&st).view();
+            let a = view.approvals.into_iter().find(|a| a.instance == instance);
+            a.map(|a| a.connected)
+        };
+        assert_eq!(shown(&one.client), Some(true));
+        let token = st.lock().settings.token.expose().to_owned();
+        crate::revoke_browser(&st, &one.client, None).unwrap();
+        let end = c.event().unwrap_err().to_string();
+        assert!(end.contains("ended"), "without a request: {end}");
+        assert!(Client::connect(&at, &one).is_err());
+        assert_eq!(shown(&one.client), None);
+        assert_eq!(stays.ask(json!({ "t": "ping" })).unwrap()["t"], "result");
+        assert_eq!(st.lock().settings.token.expose(), token);
+        drop(stays);
+        wait_for("the end of the other one", || {
+            (shown(&other.client) == Some(false)).then_some(())
+        });
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_user_pairs_and_one_program_asks_at_a_time() {
+        let (st, dir, _server, at) = api("api-denied");
+        let no = paired(&st, &at, false).unwrap_err().to_string();
+        assert!(no.contains("denied"), "{no}");
+        assert!(hub(&st).view().approvals.is_empty());
+
+        // A program that goes takes its question with it.
+        let mut w = Wire::connect(at.port, Duration::from_secs(10)).unwrap();
+        let (_, proof) = w.hello(None, &at.key).unwrap();
+        w.send(&json!({ "t": "pair", "name": "first", "proof": proof }))
+            .unwrap();
+        assert_eq!(w.read().unwrap().unwrap()["t"], "pending");
+        let (id, _) = question(&st);
+        let busy = pair(&at, "second").unwrap_err().to_string();
+        assert!(busy.contains("busy"), "{busy}");
+        drop(w);
+        wait_for("the question to go", || {
+            hub(&st).view().connections.is_empty().then_some(())
+        });
+        assert!(hub(&st).decide(id, true).is_err());
+        assert!(hub(&st).view().approvals.is_empty());
+
+        // A name that could mislead the user is not shown at all.
+        let long = "x".repeat(41);
+        for name in ["", " a", "a\u{202e}b", "<b>", long.as_str()] {
+            assert!(pair(&at, name).is_err(), "{name:?}");
+        }
+        assert!(hub(&st).view().connections.is_empty());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_connection_too_many_is_closed_and_a_place_comes_back() {
+        let (_st, dir, _server, at) = api("api-slots");
+        let wait = Duration::from_secs(10);
+        let mut open: Vec<Wire> = (0..MAX_CONNECTIONS)
+            .map(|_| {
+                let mut w = Wire::connect(at.port, wait).unwrap();
+                w.hello(None, &at.key).unwrap();
+                w
+            })
+            .collect();
+        let mut more = Wire::connect(at.port, wait).unwrap();
+        assert!(more.hello(None, &at.key).is_err());
+        open.pop();
+        wait_for("a free place", || {
+            Wire::connect(at.port, wait).ok()?.hello(None, &at.key).ok()
+        });
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_silent_program_stays_connected_after_the_handshake() {
+        let (st, dir, _server, at) = api("api-silent");
+        let program = paired(&st, &at, true).unwrap();
+        let mut silent = Client::connect(&at, &program).unwrap();
+        // Longer than the handshake may take: that limit is over with it.
+        std::thread::sleep(HANDSHAKE_TIMEOUT + Duration::from_secs(1));
+        assert_eq!(silent.ask(json!({ "t": "ping" })).unwrap()["t"], "result");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_secret_that_cannot_be_read_is_not_replaced() {
+        let (st, dir) = state("api-secret");
+        fs::write(dir.join(SECRET_FILE), "broken").unwrap();
+        assert!(Server::start(&st, &dir).is_err());
+        assert_eq!(fs::read_to_string(dir.join(SECRET_FILE)).unwrap(), "broken");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn end_to_end_a_capture_is_started_and_followed_over_the_api() {
+        let (st, dir, _server, at) = api("api-events");
+        let (conn, sent) = browser(&st);
+        let program = paired(&st, &at, true).unwrap();
+        let mut c = Client::connect(&at, &program).unwrap();
+        let free = format!("{conn}-1");
+        let got = c.ask(json!({ "t": "start", "session": free })).unwrap();
+        assert_eq!(got["code"], "sink-stopped");
+        assert_eq!(sent.taps(), []);
+
+        {
+            let mut g = st.lock();
+            g.settings.port = free_port();
+            crate::launch_sink_locked(&st, &mut g, &built_sink()).unwrap();
+        }
+        let run = st.lock().sink_run().unwrap();
+        let root = st.lock().settings.captures_dir.clone();
+        let (old, id) = (
+            format!("{}_old", run.since),
+            format!("{}_new", run.since + 1),
+        );
+        // It runs before the subscription: what it holds by then is no event.
+        let mut before = [
+            line(0, 0, true),
+            line(0, 0, false),
+            line(0, 6000, false),
+            line(1, 8000, false),
+        ]
+        .concat();
+        write_capture(&root, &old, run.pid, "open", &before);
+        std::thread::sleep(LIST_AGE);
+        c.ask(json!({ "t": "subscribe" })).unwrap();
+        for (session, code) in [
+            (format!("{conn}-2"), "drm"),
+            (format!("{conn}-3"), "locked"),
+        ] {
+            let got = c.ask(json!({ "t": "start", "session": session })).unwrap();
+            assert_eq!(got["code"], code);
+        }
+        let got = c.ask(json!({ "t": "start", "session": free })).unwrap();
+        assert_eq!(got["t"], "result", "{got}");
+        assert_eq!(sent.taps(), [HostMsg::tap(1, true)]);
+
+        // The browser taps the tab and closes the others.
+        let mut tapped = tab(1, false, SourceState::Unknown);
+        tapped.tapping = true;
+        hub(&st).tabs(conn, vec![tapped]);
+        let mut gone = Vec::new();
+        for _ in 0..3 {
+            let e = c.event().unwrap();
+            assert_eq!(e["event"], "session", "{e}");
+            gone.push(format!("{} {}", e["change"], e["session"]["tab"]));
+        }
+        gone.sort();
+        assert_eq!(gone, ["\"changed\" 1", "\"gone\" 2", "\"gone\" 3"]);
+
+        before.push_str(&line(0, 20_000, false));
+        write_capture(&root, &old, run.pid, "ended", &before);
+        let names = |c: &mut Client, n: usize| -> Vec<Value> {
+            // The session changes with its captures; that is looked at below.
+            std::iter::repeat_with(|| c.event().unwrap())
+                .filter(|e| e["event"] != "session")
+                .take(n)
+                .collect()
+        };
+        let got = names(&mut c, 3);
+        assert_eq!(got[0]["event"], "quality");
+        assert_eq!(
+            (&got[0]["part"], &got[0]["codecs"]),
+            (&json!(0), &json!(["avc1.0"]))
+        );
+        assert_eq!(
+            (&got[1]["event"], &got[1]["start_ms"], &got[1]["end_ms"]),
+            (&json!("gap"), &json!(10_000), &json!(20_000)),
+            "the gap from before is not told"
+        );
+        assert_eq!(got[2]["event"], "capture-ended");
+        assert_eq!(got[2]["capture"]["capture"], old.as_str());
+
+        write_capture(&root, &id, run.pid, "open", &line(0, 0, false));
+        let got = names(&mut c, 1);
+        assert_eq!(got[0]["event"], "capture-started");
+        assert_eq!(got[0]["capture"]["live"], true);
+        std::thread::sleep(LIST_AGE);
+        let got = c.ask(json!({ "t": "sessions" })).unwrap();
+        let session = &got["result"]["sessions"][0];
+        assert_eq!(session["captures"], json!([id]));
+        assert_eq!(session["codecs"], json!(["avc1.0"]));
+        st.shutdown();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The page and the code speak the same language: every example is JSON, and the app takes those of a program.
+    #[test]
+    fn the_examples_of_the_page_are_what_the_app_reads() {
+        let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/API.md");
+        let page = fs::read_to_string(page).unwrap();
+        let mut kinds = HashSet::new();
+        for block in page.split("```json").skip(1) {
+            for text in block.split("```").next().unwrap().trim().lines() {
+                let v: Value = serde_json::from_str(text).expect(text);
+                let kind = v["t"].as_str().expect(text).to_owned();
+                let ours = v.get("proof").is_some() && v.get("app").is_some();
+                match kind.as_str() {
+                    "result" | "error" | "event" => {}
+                    "hello" if ours => {
+                        assert_eq!(v["capabilities"], json!(CAPABILITIES));
+                        assert_eq!(v["versions"], json!(VERSIONS));
+                    }
+                    "hello" | "auth" | "pair" => {
+                        serde_json::from_str::<Opening>(text)
+                            .map_err(|e| e.to_string())
+                            .expect(text);
+                    }
+                    _ => {
+                        serde_json::from_str::<Request>(text)
+                            .map_err(|e| e.to_string())
+                            .expect(text);
+                    }
+                }
+                kinds.insert(kind);
+            }
+        }
+        for kind in [
+            "hello",
+            "auth",
+            "pair",
+            "ping",
+            "sessions",
+            "start",
+            "stop",
+            "captures",
+            "capture",
+            "subscribe",
+            "event",
+        ] {
+            assert!(kinds.contains(kind), "no example of {kind}");
+        }
+    }
+}

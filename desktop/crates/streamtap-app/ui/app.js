@@ -372,7 +372,7 @@ const renderLog = (snap) => {
 // ---- browser link ---------------------------------------------------------
 
 const BROWSER_NAMES = { chrome: "Chrome", edge: "Edge", brave: "Brave" };
-const browserName = (id) => BROWSER_NAMES[id] ?? t("browserFallback");
+const browserName = (id) => BROWSER_NAMES[id] ?? (id.endsWith("(API)") ? id : t("browserFallback"));
 const REG_KEYS = { registered: "regRegistered", "not-registered": "regNotRegistered", stale: "regStale" };
 const profileLabel = (c) => t("browserProfile", { browser: browserName(c.browser), profile: c.profile });
 

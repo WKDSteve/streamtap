@@ -3279,7 +3279,9 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "streamtap-core",
  "streamtap-host",
+ "streamtap-testkit",
  "tauri",
  "tauri-build",
  "tungstenite",
@@ -3327,6 +3329,10 @@ dependencies = [
 name = "streamtap-testkit"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
+ "hmac",
+ "serde_json",
+ "sha2",
  "streamtap-core",
 ]
 
