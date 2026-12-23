@@ -41,3 +41,20 @@ is not kept here.
 
 Re-recorded 2026-12-16 with the hook that counts each append in the timescale of its first `traf`'s track (before, a
 `va` append that began with audio carried the video timescale); the test now checks every row.
+
+## `switch-low.mp4`, `switch-high.mp4`, `switch-audio.mp4`
+
+Two qualities of one 8 s video (160x90 and 320x180, H.264 Main with 2 B-frames, a key frame and a fragment every
+second) and its sound (AAC). The tests build captures from them in which the player changes the quality, and compare the
+result of the mux picture by picture (`a_change_of_quality_is_joined_picture_by_picture`, `src/tests.rs`). Made with
+ffmpeg 9.0.2:
+
+```sh
+for s in "low 160x90" "high 320x180"; do set -- $s
+  ffmpeg -f lavfi -i testsrc=size=$2:rate=25 -t 8 -c:v libx264 -threads 1 -preset veryfast -crf 35 \
+    -profile:v main -g 25 -keyint_min 25 -sc_threshold 0 -x264-params bframes=2:b-adapt=0:b-pyramid=none \
+    -pix_fmt yuv420p -bitexact -movflags frag_keyframe+empty_moov+default_base_moof -use_editlist 0 switch-$1.mp4
+done
+ffmpeg -f lavfi -i sine=frequency=440:sample_rate=48000 -t 8 -c:a aac -b:a 32k -bitexact \
+  -movflags empty_moov+default_base_moof -frag_duration 1000000 -use_editlist 0 switch-audio.mp4
+```

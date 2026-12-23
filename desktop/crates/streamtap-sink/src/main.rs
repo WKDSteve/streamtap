@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod error;
+mod join;
 mod mux;
 mod proc;
 mod replay;
@@ -40,12 +41,20 @@ mod tailnet;
 mod tests;
 
 use error::SinkError;
+use join::*;
 use mux::*;
 use proc::{Spec, Tool, Tools};
 use replay::*;
 use serve::*;
 use session::*;
-use streamtap_core::{dedupe::*, fmp4::*, parts::*, timeline::*, wire::*};
+use streamtap_core::{
+    dedupe::*,
+    fmp4::*,
+    parts::*,
+    splice::{uncovered, union},
+    timeline::*,
+    wire::*,
+};
 use tailnet::*;
 
 /// Deadline of `ffmpeg -version`.

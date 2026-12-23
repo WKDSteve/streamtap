@@ -266,6 +266,13 @@ jobs:
       - run: node extension/scripts/test-file-target.mjs
       # The muxer of the target "a video on this device" on real fMP4 fixtures (checked with ffprobe/ffmpeg).
       - run: node extension/scripts/test-fmp4-mux.mjs
+      # The sink's mux over a change of quality, with this job's ffmpeg (the Windows job has none): the joined file
+      # holds every picture of both qualities, none encoded again.
+      - name: mux over a change of quality
+        working-directory: desktop
+        run: cargo test -p streamtap-sink --locked join
+        env:
+          STREAMTAP_FFMPEG_TESTS: "1"
       # Baseline guard: no feature of Baseline 2023 that Chrome got only in 117-120 without detection or polyfill.
       - run: node extension/scripts/test-baseline.mjs
       # Every setTimeout/setInterval of the shipped code says why it waits; the app's poll stops while its window is hidden.

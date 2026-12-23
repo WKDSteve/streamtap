@@ -20,7 +20,7 @@ workspace.
 
 | Crate | What it is |
 | --- | --- |
-| `streamtap-core` | What streamtap decides, without I/O: the wire format (`wire`), what the bytes are (`fmp4`: container, init, encryption, the boxes the mux rewrites), has a segment been written before (`dedupe`), which `MediaSource` and which part is muxed (`parts`), offsets, sequence-mode layout, order, coverage and gaps (`timeline`). It opens no file, socket or process, reads no clock and prints nothing; `tests/no_io.rs` reads its sources and holds that. |
+| `streamtap-core` | What streamtap decides, without I/O: the wire format (`wire`), what the bytes are (`fmp4`: container, init, encryption, the boxes the mux rewrites), has a segment been written before (`dedupe`), which `MediaSource` and which part is muxed (`parts`), what fills it after a change of quality (`splice`), offsets, sequence-mode layout, order, coverage and gaps (`timeline`). It opens no file, socket or process, reads no clock and prints nothing; `tests/no_io.rs` reads its sources and holds that. |
 | `streamtap-testkit` | Fixtures made in memory for the tests of the core and the sink: MP4 boxes, a `moof` with a `tfdt`, inits, segment headers, index rows. |
 | `streamtap-sink` | The I/O around the core: the WebSocket server, the capture directory (`session.json` is written to a temporary file and renamed), the budgets, ffmpeg and ffprobe, and every message on the terminal. |
 | `streamtap-app`, `streamtap-host` | The desktop app and the native messaging host (below). |
@@ -333,8 +333,18 @@ Runs `ffmpeg -nostats -loglevel error -f mp4 -protocol_whitelist file [-itsoffse
   of a part that is left out is removed. A fallback part that fails only
   when the parts are laid out again (see below) is replaced by the next
   candidate of its SourceBuffer (within the same limit of 3 fallbacks); only
-  when none is left, the SourceBuffer is left out, which is said. The other parts are
-  named in a warning and left out (spike limit).
+  when none is left, the SourceBuffer is left out, which is said.
+- **Change of quality:** what the chosen part does not have on the timeline of its SourceBuffer is filled from the
+  others, in the order above (`splice` in the core, `join.rs`). Each piece is written with its own init
+  (`sbN.joinK.bin`), and ffmpeg's concat demuxer (list `sbN.join.ffconcat`) puts them one after the other with
+  `-c copy`: no picture is encoded again, and the file changes its size where the player changed it. mpv follows
+  that; a player that reads the picture size only once may scale or stop there. Where two pieces overlap the later one
+  counts from its start, as in the browser; up to three pictures right before such a cut can be missing. The files of
+  the join are removed after the mux. What was filled is said with its times, and so is every range that was captured
+  but is not in the result. Not joined, each with its reason: another codec (`changeType`), sound with other channels
+  or another sample rate, WebM, several tracks in one SourceBuffer, segments without a time or duration, a piece that
+  does not start with a key frame, more than 200 pieces, and everything when ffprobe is missing. A range nobody
+  captured stays a gap.
 - **Order:** the sink writes in arrival order. Unless the part already is
   init-first and in timeline order, `mux` writes `sbN.pM.sorted.bin`: the
   init rows first (only its first run of them: an init row after media is a

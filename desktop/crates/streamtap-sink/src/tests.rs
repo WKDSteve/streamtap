@@ -2615,3 +2615,310 @@ fn sequence_mode_follows_the_offset_the_browser_reported() {
         );
     }
 }
+
+/// The init and the fragments of a fixture (`tests/fixtures/README.md`): 8 s, a fragment and a key frame a second.
+fn fragments(name: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(name);
+    let bytes = fs::read(file).expect("fixture");
+    let boxes = box_starts(&bytes);
+    let moofs: Vec<usize> = boxes
+        .iter()
+        .filter(|(kind, _)| kind == b"moof")
+        .map(|(_, at)| *at)
+        .collect();
+    let end = boxes
+        .iter()
+        .find(|(kind, _)| kind == b"mfra")
+        .map_or(bytes.len(), |(_, at)| *at);
+    let ends = moofs.iter().skip(1).copied().chain([end]);
+    let media = moofs
+        .iter()
+        .zip(ends)
+        .map(|(from, to)| bytes[*from..to].to_vec());
+    (bytes[..moofs[0]].to_vec(), media.collect())
+}
+
+/// A capture as the sink writes it: for each `SourceBuffer` the fragments the player appended, in that order, as
+/// (fixture, first fragment, one past the last); a change of the fixture is a change of the quality.
+fn switched_capture(name: &str, buffers: &[&[(&str, usize, usize)]]) -> TestSession {
+    let mut s = session(name);
+    for (sb, runs) in (1..).zip(buffers) {
+        for (fixture, from, to) in *runs {
+            let (init, media) = fragments(fixture);
+            let ts = *trak_timescales(&init).values().next().expect("one track");
+            let head = |is_init, tfdt: Option<u64>| SegmentHeader {
+                timescale: Some(ts),
+                dur: tfdt.map(|_| u64::from(ts)),
+                ..seg(sb, is_init, tfdt, None)
+            };
+            write(&mut s, &head(true, None), &init);
+            for (i, bytes) in media.iter().enumerate().take(*to).skip(*from) {
+                write(&mut s, &head(false, Some(i as u64 * u64::from(ts))), bytes);
+            }
+        }
+    }
+    s
+}
+
+fn mux_rows(dir: &Path) -> Vec<IndexRow> {
+    fs::read_to_string(dir.join("index.jsonl"))
+        .expect("index")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("row"))
+        .collect()
+}
+
+fn ffmpeg_stdout(args: &[&str]) -> String {
+    let out = proc::run(&Spec {
+        tool: Tool::Ffmpeg,
+        program: Tools::default().program(Tool::Ffmpeg),
+        args: args.iter().map(Into::into).collect(),
+        extra_env: Vec::new(),
+        timeout: Duration::from_secs(120),
+    })
+    .expect("ffmpeg");
+    String::from_utf8(out.stdout).expect("text")
+}
+
+/// (presentation time in ms, hash) of every picture of `file` as it is decoded, each at its own size.
+fn pictures(file: &Path) -> Vec<(i64, String)> {
+    let file = file.to_str().expect("a path of a test");
+    let text = ffmpeg_stdout(&[
+        "-v",
+        "error",
+        "-i",
+        file,
+        "-map",
+        "0:v",
+        "-noautoscale",
+        "-fps_mode",
+        "passthrough",
+        "-enc_time_base",
+        "1:1000",
+        "-f",
+        "framemd5",
+        "-",
+    ]);
+    let line = |l: &str| {
+        let fields: Vec<&str> = l.split(',').map(str::trim).collect();
+        (fields[2].parse().expect("pts"), fields[5].to_owned())
+    };
+    text.lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(line)
+        .collect()
+}
+
+/// The tests of the joins need the real programs. CI sets `STREAMTAP_FFMPEG_TESTS=1`: there they must be found.
+fn have_ffmpeg(test: &str) -> bool {
+    let found = ffmpeg_version(&Tools::default()).is_ok();
+    assert!(
+        found || std::env::var_os("STREAMTAP_FFMPEG_TESTS").is_none(),
+        "ffmpeg is not in PATH"
+    );
+    if !found {
+        println!("SKIP {test}: ffmpeg is not in PATH");
+    }
+    found
+}
+
+/// The files of a capture that are not the sink's own record of it.
+fn left_over(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .expect("dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".join"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// What a player appended: (fixture, first fragment, one past the last).
+type Runs<'a> = &'a [(&'a str, usize, usize)];
+
+/// A capture with a quality change becomes one file with every picture of both qualities, none encoded again, each at
+/// its time; the sound beside it stays where it was.
+#[test]
+fn a_change_of_quality_is_joined_picture_by_picture() {
+    if !have_ffmpeg("a_change_of_quality_is_joined_picture_by_picture") {
+        return;
+    }
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures");
+    let low = pictures(&fixtures.join("switch-low.mp4"));
+    let high = pictures(&fixtures.join("switch-high.mp4"));
+    assert_eq!((low.len(), high.len()), (200, 200));
+    let (l, h) = ("switch-low.mp4", "switch-high.mp4");
+    // Up after 3 s; down from 3 to 5 s; up, with 1 to 3 s fetched again in the better quality.
+    let cases: [(&str, Runs<'_>, Runs<'_>); 3] = [
+        ("joinup", &[(l, 0, 3), (h, 3, 8)], &[(l, 0, 3), (h, 3, 8)]),
+        (
+            "joindip",
+            &[(h, 0, 3), (l, 3, 5), (h, 5, 8)],
+            &[(h, 0, 3), (l, 3, 5), (h, 5, 8)],
+        ),
+        (
+            "joinagain",
+            &[(l, 0, 3), (h, 1, 8)],
+            &[(l, 0, 1), (h, 1, 8)],
+        ),
+    ];
+    for (name, appended, want) in cases {
+        let s = switched_capture(name, &[appended, &[("switch-audio.mp4", 0, 8)]]);
+        let out = s.dir.join("out.mp4");
+        run_mux(&[s.dir.to_string_lossy().into_owned()], &Tools::default()).expect(name);
+        let got = pictures(&out);
+        let mut expected = Vec::new();
+        for (fixture, from, to) in want {
+            let all = if *fixture == l { &low } else { &high };
+            expected.extend_from_slice(&all[from * 25..to * 25]);
+        }
+        let hashes = |p: &[(i64, String)]| p.iter().map(|p| p.1.clone()).collect::<Vec<_>>();
+        assert_eq!(hashes(&got), hashes(&expected), "{name}");
+        let first = got[0].0;
+        for (i, (at, _)) in got.iter().enumerate() {
+            let want = 40 * i64::try_from(i).expect("few");
+            assert!(
+                (at - first - want).abs() <= 1,
+                "{name}: picture {i} at {at} ms"
+            );
+        }
+        assert!(
+            first <= 80,
+            "{name}: the picture starts with the sound, not at {first} ms"
+        );
+        assert_eq!(left_over(&s.dir), [""; 0], "{name}: the pieces are gone");
+    }
+}
+
+/// The two qualities are cut differently: a low segment holds two seconds, and the high ones begin in the middle of
+/// it. The low piece ends there, picture by picture.
+#[test]
+fn a_joined_segment_reaching_into_the_next_quality_ends_where_that_starts() {
+    if !have_ffmpeg("a_joined_segment_reaching_into_the_next_quality_ends_where_that_starts") {
+        return;
+    }
+    let mut s = switched_capture("joinoverlap", &[&[("switch-low.mp4", 0, 2)]]);
+    let (_, low) = fragments("switch-low.mp4");
+    let (init, high) = fragments("switch-high.mp4");
+    let ts = *trak_timescales(&init).values().next().expect("one track");
+    let head = |is_init, at: Option<u64>, seconds: u64| SegmentHeader {
+        timescale: Some(ts),
+        dur: at.map(|_| seconds * u64::from(ts)),
+        ..seg(1, is_init, at.map(|s| s * u64::from(ts)), None)
+    };
+    write(&mut s, &head(false, Some(2), 2), &low[2..4].concat());
+    write(&mut s, &head(true, None, 0), &init);
+    for (i, bytes) in (0..).zip(&high).skip(3) {
+        write(&mut s, &head(false, Some(i), 1), bytes);
+    }
+    run_mux(&[s.dir.to_string_lossy().into_owned()], &Tools::default()).expect("mux");
+
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures");
+    let low = pictures(&fixtures.join("switch-low.mp4"));
+    let high = pictures(&fixtures.join("switch-high.mp4"));
+    let got = pictures(&s.dir.join("out.mp4"));
+    let first_high = got.len() - 125;
+    assert_eq!(first_high, 75, "low pictures");
+    assert_eq!(got[first_high].0 - got[0].0, 3000, "the switch is at 3 s");
+    for (i, picture) in got.iter().enumerate() {
+        let from = if i < first_high { &low } else { &high };
+        assert_eq!(picture.1, from[i].1, "picture {i}");
+        assert!(i == 0 || picture.0 > got[i - 1].0, "picture {i} goes back");
+    }
+}
+
+/// What was captured and is not in the result is said with its range and its reason.
+#[test]
+fn what_cannot_be_joined_is_named_with_its_range() {
+    if !have_ffmpeg("what_cannot_be_joined_is_named_with_its_range") {
+        return;
+    }
+    // Another codec in the same SourceBuffer (`changeType`).
+    let s = switched_capture(
+        "joinforeign",
+        &[&[("switch-audio.mp4", 0, 2), ("switch-high.mp4", 2, 8)]],
+    );
+    let plan = mux_inputs(&s.dir, &mux_rows(&s.dir), &Tools::default()).expect("plan");
+    assert_eq!(plan.inputs[0].format, "mp4");
+    assert_eq!(
+        plan.joins.notes,
+        [
+            "sb1.p0: another codec than part 1; not joined to it",
+            "sb1: captured in another part, but missing in the result: 0:00.0 to 0:02.0",
+        ]
+    );
+    drop(plan);
+
+    // Joined, and the ranges are named that come from the other part.
+    let runs = [
+        ("switch-high.mp4", 0, 3),
+        ("switch-low.mp4", 3, 5),
+        ("switch-high.mp4", 5, 8),
+    ];
+    let s = switched_capture("joinnamed", &[&runs]);
+    let rows = mux_rows(&s.dir);
+    let plan = mux_inputs(&s.dir, &rows, &Tools::default()).expect("plan");
+    assert_eq!(plan.inputs[0].format, JOIN_FORMAT);
+    assert_eq!(
+        plan.joins.notes,
+        ["sb1: 0:03.0 to 0:05.0 filled from part 1; part 0 does not have it (gaps named above are closed there)"]
+    );
+    assert_eq!(left_over(&s.dir).len(), 4, "three pieces and their list");
+    drop(plan);
+    assert_eq!(left_over(&s.dir), [""; 0]);
+
+    // Without ffprobe nobody knows whether a piece can be decoded from its start: the best part alone, and said so.
+    let plan = mux_inputs(&s.dir, &rows, &tools_without(Tool::Ffprobe)).expect("plan");
+    assert_eq!(plan.inputs[0].format, "mp4");
+    assert!(
+        plan.joins
+            .notes
+            .last()
+            .expect("notes")
+            .ends_with("missing in the result: 0:03.0 to 0:05.0"),
+        "{:?}",
+        plan.joins.notes
+    );
+    assert_eq!(left_over(&s.dir).len(), 1, "gone with the plan");
+}
+
+#[test]
+fn the_head_of_a_piece_is_read_from_ffprobe() {
+    let text = "pts_time=3.080000\ndts_time=3.000000\nflags=K__\nstart_time=3.080000\n";
+    let head = parse_piece(text).expect("a head");
+    assert!((head.start - 3.08).abs() < 1e-9 && (head.lead - 0.08).abs() < 1e-9 && head.key);
+    let head = parse_piece(
+        &text
+            .replace("K__", "___")
+            .replace("dts_time=3.000000", "dts_time=N/A"),
+    );
+    let head = head.expect("a head");
+    assert!(head.lead.abs() < 1e-9 && !head.key);
+    assert_eq!(
+        parse_piece(&text.replace("start_time=3.080000", "start_time=N/A")),
+        None
+    );
+    assert_eq!(parse_piece("start_time=0.0\n"), None);
+}
+
+/// The pieces are MP4 whatever their bytes claim: the demuxer of the list may open nothing else.
+#[test]
+fn a_joined_input_is_held_to_mp4_pieces() {
+    let input = |format| MuxInput {
+        path: PathBuf::from("v"),
+        format,
+        start: Some(0.0),
+    };
+    let args = input_args(&[input(JOIN_FORMAT), input("mp4")]);
+    assert!(args[0]
+        .windows(2)
+        .any(|w| w[0] == "-format_whitelist" && w[1] == "concat,mov"));
+    assert!(!args[1].iter().any(|a| a == "-format_whitelist"));
+}

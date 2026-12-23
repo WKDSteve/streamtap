@@ -8,6 +8,7 @@
 //! - [`dedupe`]: has this media segment been written before.
 //! - [`parts`]: which `MediaSource` and which part of a `SourceBuffer` is muxed.
 //! - [`timeline`]: offsets, the sequence-mode layout, the order of a part, coverage and gaps.
+//! - [`splice`]: the pieces of a `SourceBuffer` whose quality changed.
 
 #![allow(
     clippy::must_use_candidate,
@@ -19,5 +20,6 @@
 pub mod dedupe;
 pub mod fmp4;
 pub mod parts;
+pub mod splice;
 pub mod timeline;
 pub mod wire;

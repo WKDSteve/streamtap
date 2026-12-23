@@ -25,7 +25,7 @@ processes"):
 | `streamtap-sink serve --port <n> --root <captures> …` | the window | **Start** of the sink: it takes the captures of the browser extension; the token goes over stdin, never on the command line | until **Stop**, or the window ends | child of the window |
 | `streamtap-sink mux <capture>` | the window | **Mux** of a capture into one `.mp4` | until it is done, cancelled, or the window ends | child of the window |
 | `ffmpeg -hide_banner -version` | the sink | which `ffmpeg` is there | the call, with a time limit | child of the sink |
-| `ffprobe …` | the sink | the streams and start time of a captured file | the call, with a time limit | child of the sink |
+| `ffprobe …` | the sink | the streams and start time of a captured file; after a change of quality also of each piece of it | the call, with a time limit | child of the sink |
 | `ffmpeg …` (mux) | the sink | joins the captured tracks | the call, with the time limit of the mux | child of the sink |
 | the program of a file, the file manager | the window | **Open** a capture, **Show in folder** | yours | the system: Windows asks the shell (`ShellExecuteExW`, `SHOpenFolderAndSelectItems`), no `explorer.exe`; `open`/`xdg-open` elsewhere |
 | `streamtap-host` | **the browser**, not streamtap | the native messaging host of the extension | as long as the browser keeps the port open | started by the browser from its registration; it starts nothing |

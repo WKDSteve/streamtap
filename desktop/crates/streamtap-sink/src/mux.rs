@@ -400,7 +400,7 @@ pub(crate) fn run_mux(args: &[String], tools: &Tools) -> Result<(), SinkError> {
     keep_main_media_source(&mut rows);
     report_lost_inits(&dir);
     let plan = mux_inputs(&dir, &rows, tools)?;
-    for w in &plan.warnings {
+    for w in plan.warnings.iter().chain(&plan.joins.notes) {
         eprintln!("mux: {w}");
     }
     run_ffmpeg(
@@ -472,6 +472,8 @@ pub(crate) fn input_format(kind: Container, path: &Path) -> Option<&'static str>
 pub(crate) struct MuxPlan {
     pub(crate) inputs: Vec<MuxInput>,
     pub(crate) warnings: Vec<String>,
+    /// Its files are removed when the plan goes, after ffmpeg read them.
+    pub(crate) joins: Joins,
 }
 
 /// The ffmpeg input of one chosen (`SourceBuffer`, part) in timeline order,
@@ -661,9 +663,18 @@ pub(crate) fn mux_inputs(
     if inputs.is_empty() {
         return Err(SinkError::Capture("nothing decodable to mux".into()));
     }
+    // The quality changed: what the chosen part does not have comes from the others.
+    let mut joins = Joins::default();
+    for (input, &(sb, part)) in inputs.iter_mut().zip(&muxed) {
+        let c = picked.iter().find(|c| c.sb == sb).expect("picked");
+        if let Some(joined) = chooser.join(c, part, lift, &mut prober, &mut joins) {
+            *input = joined;
+        }
+    }
     Ok(MuxPlan {
         inputs,
         warnings: prober.warnings,
+        joins,
     })
 }
 
@@ -884,6 +895,11 @@ pub(crate) fn input_args(inputs: &[MuxInput]) -> Vec<Vec<String>> {
                 "-protocol_whitelist".to_owned(),
                 "file".to_owned(),
             ];
+            // The concat demuxer probes the pieces itself: they are MP4, whatever their bytes claim.
+            if i.format == JOIN_FORMAT {
+                a.push("-format_whitelist".to_owned());
+                a.push(format!("{JOIN_FORMAT},mov"));
+            }
             if let Some(s) = i.start.filter(|_| earliest.is_finite()) {
                 let offset = s - earliest;
                 if offset > 0.0 {

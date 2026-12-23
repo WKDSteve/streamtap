@@ -456,6 +456,58 @@ pub fn trak_timescales(init: &[u8]) -> HashMap<u32, u32> {
     out
 }
 
+/// What the one track of an init holds: the type of its sample entry, and for sound its channels and sample rate
+/// (0 for a picture).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SampleEntry {
+    pub kind: [u8; 4],
+    pub channels: u16,
+    pub rate: u16,
+}
+
+/// The sample entry of an init with one track and one entry; `None` for any other.
+pub fn sample_entry(init: &[u8]) -> Option<SampleEntry> {
+    let (mut start, mut end) = (0, init.len());
+    for step in [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd"] {
+        let mut found = boxes_in(init, start, end)
+            .into_iter()
+            .filter(|(kind, _, _)| kind == step);
+        (_, start, end) = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+    }
+    // Version, flags and the number of entries.
+    let entries = boxes_in(init, start + 8, end);
+    let [(kind, start, end)] = entries[..] else {
+        return None;
+    };
+    let body = &init[start..end];
+    let sound = SOUND_ENTRIES.contains(&&kind);
+    let be16 = |at: usize| Some(u16::from_be_bytes([*body.get(at)?, *body.get(at + 1)?]));
+    Some(SampleEntry {
+        kind,
+        channels: if sound { be16(16)? } else { 0 },
+        rate: if sound { be16(24)? } else { 0 },
+    })
+}
+
+const SOUND_ENTRIES: [&[u8; 4]; 4] = [b"mp4a", b"Opus", b"ac-3", b"ec-3"];
+
+/// Whether a decoder set up for `a` goes on with `b`: what differs between two qualities stands in the stream itself
+/// (parameter sets, sequence headers, key frames), or, for sound, is the same.
+pub fn can_join(a: SampleEntry, b: SampleEntry) -> bool {
+    let family = |kind: [u8; 4]| match &kind {
+        b"avc1" | b"avc3" => Some(*b"avc1"),
+        b"hvc1" | b"hev1" => Some(*b"hvc1"),
+        b"vp08" | b"vp09" | b"av01" => Some(kind),
+        _ => SOUND_ENTRIES.contains(&&kind).then_some(kind),
+    };
+    family(a.kind).is_some()
+        && family(a.kind) == family(b.kind)
+        && (a.channels, a.rate) == (b.channels, b.rate)
+}
+
 /// Number of `trak` boxes in the `moov` of an init segment.
 pub fn trak_count(init: &[u8]) -> usize {
     boxes_in(init, 0, init.len())
