@@ -363,8 +363,11 @@ impl Hub {
         self.request_sources(id, set)?;
         let start = Instant::now();
         while start.elapsed() < limit {
-            if told(self) != before {
-                return Ok(());
+            match told(self) {
+                // The connection went while we waited: nothing was confirmed.
+                None => return Err("the browser went away before it answered".into()),
+                now if now != before => return Ok(()),
+                _ => {}
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -941,6 +944,29 @@ mod tests {
         });
         let held = h.view().connections[0].sources.clone().unwrap();
         assert_eq!(held.set.own, ["b.lan"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_of_the_source_policy_fails_when_the_browser_goes_away() {
+        let (h, dir) = hub("sources-gone");
+        let (id, w) = connect(&h);
+        hello(&h, id, "profile-aaaa");
+        h.decide(id, true).unwrap();
+        h.sources(id, policy(&[], &[]), Vec::new());
+        std::thread::scope(|s| {
+            let change =
+                s.spawn(|| h.change_sources(id, policy(&["c.lan"], &[]), Duration::from_secs(20)));
+            let asked = HostMsg::sources(Some(policy(&["c.lan"], &[])));
+            while !w.sent().contains(&asked) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            h.disconnect(id);
+            assert_eq!(
+                change.join().unwrap(),
+                Err("the browser went away before it answered".to_string())
+            );
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
