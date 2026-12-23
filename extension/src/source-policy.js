@@ -114,6 +114,18 @@ const spJudge = (urls, settings) => {
   return { tap: true, state: "unknown", groups };
 };
 
+// The verdict on a tab for the desktop app, from the frames that hold a player (each judged with the tab's own
+// document, as spState does): locked when nothing of it is copied, partly when some of it is not.
+const spJudgeTab = (tabUrl, frameUrls, settings) => {
+  const all = (frameUrls.length ? frameUrls : [tabUrl]).map((f) => spJudge([tabUrl, f], settings));
+  const locked = all.filter((v) => !v.tap);
+  const state = locked.length === all.length ? "locked" : locked.length ? "partly" : ["off", "unknown", "unlocked", "released"].find((s) => all.some((v) => v.state === s));
+  // The group named is one that locks, if any does.
+  const groups = (locked.length ? locked : all).flatMap((v) => v.groups);
+  const locking = groups.find((g) => SP_GROUPS[g].state === "locked");
+  return { group: locking ?? groups[0] ?? null, state };
+};
+
 const SP_STORAGE_KEYS = ["sourcePolicy", "sourceUnlocked", "sourceOwnHosts", "sourceLearningHosts"];
 
 // For the popup (vc-source-of): the verdict on a tab's top document (null
@@ -133,6 +145,15 @@ const spOverview = (tabUrl) =>
       });
     });
   });
+
+// The settings the desktop app asks for: taken whole or not at all, so a broken message changes nothing.
+const spStore = async (o) => {
+  const hosts = (a) => Array.isArray(a) && a.length <= SP_MAX_USER_HOSTS && a.every((h) => h !== "" && spCleanHost(h) === h);
+  const locked = (g) => typeof g === "string" && Object.hasOwn(SP_GROUPS, g) && SP_GROUPS[g].state === "locked";
+  if (!o || typeof o.on !== "boolean" || !Array.isArray(o.unlocked) || !o.unlocked.every(locked) || !hosts(o.own) || !hosts(o.learning)) return false;
+  await chrome.storage.local.set({ sourcePolicy: o.on ? "on" : "off", sourceUnlocked: [...new Set(o.unlocked)], sourceOwnHosts: o.own, sourceLearningHosts: o.learning });
+  return true;
+};
 
 // What background.js answers a content script (vc-source-state): reads the
 // settings and judges the frame by the URLs the browser reports. A sub-frame

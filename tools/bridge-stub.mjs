@@ -38,8 +38,10 @@ export function bridge(overrides = {}) {
       bridge_error: null,
       registrations: [{ browser: "chrome", registered: true, path: "C:/manifest.json" }],
       link: {
-        // A browser with one tab: the tab list of the panel "Connect browser".
-        connections: [{ id: "k1", approved: true, browser: "chrome", profile: "Default", tabs: [{ id: 7, title: "A video", host: "video.example.invalid", favicon: null, active: true, drm: false, tapping: false }] }],
+        // A browser with one tab, of a locked source group: the tab list of the panel "Connect browser" and the
+        // sources in the settings.
+        connections: [{ id: 1, approved: true, browser: "chrome", profile: "Default", tabs: [{ id: 7, title: "A video", host: "video.example.invalid", favicon: null, active: true, drm: false, tapping: false, source: { group: "social", state: "locked" } }],
+          sources: { on: true, unlocked: ["social"], own: ["tv.example.invalid"], learning: [], lockable: ["obfuscated", "social"] } }],
         approvals: [{ instance: "p-1", browser: "chrome", profile: "Default", connected: true }], store_error: null },
     },
     ...overrides,

@@ -1018,3 +1018,18 @@ Linux and macOS: the project is Windows-only for now and has no Linux CI.
 `cargo deny` checks the Windows graph only (`targets` in `deny.toml`);
 `cargo audit` scans the whole `Cargo.lock`, the Linux backend of Tauri
 included, and needs no ignore. A Linux build needs a decision first.
+
+**Source policy.** *Settings*, *Sources* shows the extension's
+[source policy](../extension/README.md#source-policy) for each connected paired
+browser: on or off, one switch per locked group, own servers and learning
+platforms. The settings stay in the extension, one set per browser profile; the app
+asks for them (`sources` with `set: null`) after the approval and sends a changed set
+(`set: {on, unlocked, own, learning}`), and the extension answers both, and every
+change in its popup, with what it holds. It says nothing about the policy before the
+app asked, so an older app is not surprised by a message it would refuse; an older
+extension ignores the question, and the panel says so. Hosts are cleaned as in the
+popup; a line that is no host name is named and nothing is sent. The hosts of one
+change must fit in the 16 KiB the host passes to the extension. The tab list
+carries group and state of each tab: the app refuses to capture a locked one, and a
+tab that was chosen before its group was locked says that nothing is copied. There is
+no field for DRM.

@@ -670,6 +670,21 @@ async fn browser_tap(state: State<'_, AppState>, conn: u64, tab: u32, on: bool) 
     hub.request_tap(conn, tab, on)
 }
 
+/// Changes the source policy of one paired browser (its extension keeps it).
+#[tauri::command]
+async fn browser_sources(
+    state: State<'_, AppState>,
+    conn: u64,
+    sources: streamtap_host::proto::Sources,
+) -> CmdResult<()> {
+    // The extension answers within milliseconds; one that is stuck must not hold the button for long.
+    const ANSWER: std::time::Duration = std::time::Duration::from_secs(3);
+    let hub = hub_of(state.inner());
+    tauri::async_runtime::spawn_blocking(move || hub.change_sources(conn, sources, ANSWER))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// What a question about the phones needs: the sink must run, and with a tailnet name. The lock is not held while
 /// the sink is asked.
 fn phone_target(shared: &AppState) -> CmdResult<(u16, secret::Token, String)> {
@@ -810,6 +825,7 @@ fn main() -> ExitCode {
             browser_decide,
             browser_revoke,
             browser_tap,
+            browser_sources,
             phone_pair,
             phone_devices,
             phone_revoke,
@@ -1563,6 +1579,25 @@ mod tests {
         assert_eq!(creds["t"], "credentials");
         assert_eq!(creds["token"], token.expose());
         assert_eq!(creds["port"], st.lock().settings.port);
+        assert_eq!(
+            next_frame(&rx),
+            serde_json::json!({"t": "sources", "v": 1, "set": null})
+        );
+        let policy = serde_json::json!({"t": "sources", "v": 1, "lockable": ["social"],
+            "sources": {"on": true, "unlocked": [], "own": [], "learning": []}});
+        stdin.write_all(&native_frame(&policy)).unwrap();
+        stdin.flush().unwrap();
+        let mut set = wait_for("the source policy", || {
+            hub.view().connections.first()?.sources.clone()
+        })
+        .set;
+        set.unlocked.push("social".into());
+        hub.request_sources(conn.0, set).unwrap();
+        assert_eq!(
+            next_frame(&rx),
+            serde_json::json!({"t": "sources", "v": 1,
+                "set": {"on": true, "unlocked": ["social"], "own": [], "learning": []}})
+        );
 
         let tabs = serde_json::json!({"t": "tabs", "v": 1, "tabs": [
             {"id": 11, "title": "A video", "host": "video.example", "favicon": null,

@@ -52,6 +52,11 @@ pub const MAX_HOST_LEN: usize = 253;
 /// Longest favicon `data:` URL.
 pub const MAX_FAVICON_LEN: usize = 8 * 1024;
 
+/// Hosts in one list of the source policy (the extension keeps as many).
+pub const MAX_SOURCE_HOSTS: usize = 200;
+/// Groups of the source policy in one list.
+const MAX_SOURCE_GROUPS: usize = 16;
+
 const MIN_PORT: u16 = 1024;
 const MIN_TOKEN_LEN: usize = 16;
 const MAX_TOKEN_LEN: usize = 256;
@@ -68,6 +73,107 @@ impl fmt::Display for ProtoError {
 
 impl std::error::Error for ProtoError {}
 
+/// How the extension's source policy judges a tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceState {
+    /// The policy is off: every site without DRM is captured.
+    Off,
+    Released,
+    /// In a locked group the user unlocked.
+    Unlocked,
+    /// In no list: captured, with a hint.
+    Unknown,
+    /// Nothing of the tab is copied.
+    Locked,
+    /// One of the players on the page is locked, another is not.
+    Partly,
+}
+
+/// The group a tab belongs to and what that means for a capture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TabSource {
+    #[serde(default)]
+    pub group: Option<String>,
+    pub state: SourceState,
+}
+
+/// The settings of the source policy. They live in the extension, one set per
+/// browser profile; the app shows and changes them. There is no field for DRM.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sources {
+    pub on: bool,
+    /// The locked groups that are unlocked.
+    pub unlocked: Vec<String>,
+    /// Hosts of the user's own servers.
+    pub own: Vec<String>,
+    /// Hosts of learning platforms that allow downloads.
+    pub learning: Vec<String>,
+}
+
+/// A host as the user typed it: lower case, without scheme, path, port and
+/// outer dots. `None` when that leaves no plain DNS name or IPv4 address. The
+/// same rule as `spCleanHost` in extension/src/source-policy.js.
+#[must_use]
+pub fn clean_host(typed: &str) -> Option<String> {
+    let lower = typed.trim().to_lowercase();
+    let mut host = lower.as_str();
+    if let Some((scheme, rest)) = host.split_once("://") {
+        let mut letters = scheme.bytes();
+        if letters.next().is_some_and(|b| b.is_ascii_lowercase())
+            && letters.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-'))
+        {
+            host = rest;
+        }
+    }
+    host = host.split(['/', '?', '#']).next().unwrap_or_default();
+    if let Some((name, port)) = host.rsplit_once(':') {
+        if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+            host = name;
+        }
+    }
+    let host = host.trim_matches('.');
+    is_source_host(host).then(|| host.to_string())
+}
+
+fn is_source_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= MAX_HOST_LEN
+        && !host.contains("..")
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'))
+}
+
+fn check_group(group: &str) -> Result<(), ProtoError> {
+    let ok = (1..=32).contains(&group.len()) && group.bytes().all(|b| b.is_ascii_lowercase());
+    ok.then_some(()).ok_or(ProtoError("sources: bad group"))
+}
+
+fn check_groups(groups: &[String]) -> Result<(), ProtoError> {
+    if groups.len() > MAX_SOURCE_GROUPS {
+        return Err(ProtoError("sources: too many groups"));
+    }
+    groups.iter().try_for_each(|g| check_group(g))
+}
+
+fn check_sources(s: &Sources) -> Result<(), ProtoError> {
+    check_groups(&s.unlocked)?;
+    for hosts in [&s.own, &s.learning] {
+        if hosts.len() > MAX_SOURCE_HOSTS {
+            return Err(ProtoError("sources: too many hosts"));
+        }
+        if !hosts.iter().all(|h| is_source_host(h)) {
+            return Err(ProtoError("sources: bad host"));
+        }
+    }
+    Ok(())
+}
+
 /// One tab that holds a `MediaSource`, as the extension reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -81,6 +187,9 @@ pub struct TabInfo {
     pub drm: bool,
     pub tapping: bool,
     pub active: bool,
+    /// Absent from an extension that does not know the message `sources`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TabSource>,
 }
 
 /// Extension -> host.
@@ -98,6 +207,13 @@ pub enum ExtMsg {
     Tabs {
         v: u8,
         tabs: Vec<TabInfo>,
+    },
+    /// The settings of the source policy and the groups that are locked by
+    /// default; sent once the app asked, and after every change.
+    Sources {
+        v: u8,
+        sources: Sources,
+        lockable: Vec<String>,
     },
     Ping {
         v: u8,
@@ -119,6 +235,13 @@ pub enum BridgeMsg {
     Tabs {
         v: u8,
         tabs: Vec<TabInfo>,
+    },
+    /// The settings of the source policy and the groups that are locked by
+    /// default; sent once the app asked, and after every change.
+    Sources {
+        v: u8,
+        sources: Sources,
+        lockable: Vec<String>,
     },
     Ping {
         v: u8,
@@ -155,6 +278,12 @@ pub enum HostMsg {
         tab: u32,
         on: bool,
     },
+    /// Asks for the settings of the source policy; with `set` the extension
+    /// takes these first. An extension that does not know it ignores it.
+    Sources {
+        v: u8,
+        set: Option<Sources>,
+    },
     Error {
         v: u8,
         code: String,
@@ -168,6 +297,7 @@ impl fmt::Debug for HostMsg {
             Self::State { pairing, .. } => write!(f, "State({pairing:?})"),
             Self::Credentials { port, .. } => write!(f, "Credentials(port {port}, token hidden)"),
             Self::Tap { tab, on, .. } => write!(f, "Tap(tab {tab}, {on})"),
+            Self::Sources { set, .. } => write!(f, "Sources(set: {})", set.is_some()),
             Self::Error { code, .. } => write!(f, "Error({code})"),
         }
     }
@@ -201,6 +331,14 @@ impl HostMsg {
     }
 
     #[must_use]
+    pub fn sources(set: Option<Sources>) -> Self {
+        Self::Sources {
+            v: PROTOCOL_VERSION,
+            set,
+        }
+    }
+
+    #[must_use]
     pub fn error(code: &str) -> Self {
         Self::Error {
             v: PROTOCOL_VERSION,
@@ -229,6 +367,10 @@ impl HostMsg {
                 {
                     return Err(ProtoError("credentials: token has a bad shape"));
                 }
+            }
+            Self::Sources { v, set } => {
+                version(*v)?;
+                set.as_ref().map_or(Ok(()), check_sources)?;
             }
             Self::Error { v, code } => {
                 version(*v)?;
@@ -362,6 +504,9 @@ fn check_tabs(tabs: &mut [TabInfo]) -> Result<(), ProtoError> {
         if let Some(f) = &t.favicon {
             check_favicon(f)?;
         }
+        if let Some(g) = t.source.as_ref().and_then(|s| s.group.as_deref()) {
+            check_group(g)?;
+        }
     }
     Ok(())
 }
@@ -388,6 +533,15 @@ impl ExtMsg {
                 version(*v)?;
                 check_tabs(tabs)?;
             }
+            Self::Sources {
+                v,
+                sources,
+                lockable,
+            } => {
+                version(*v)?;
+                check_sources(sources)?;
+                check_groups(lockable)?;
+            }
             Self::Ping { v } => version(*v)?,
         }
         Ok(msg)
@@ -410,6 +564,15 @@ impl ExtMsg {
                 version,
             },
             Self::Tabs { v, tabs } => BridgeMsg::Tabs { v, tabs },
+            Self::Sources {
+                v,
+                sources,
+                lockable,
+            } => BridgeMsg::Sources {
+                v,
+                sources,
+                lockable,
+            },
             Self::Ping { v } => BridgeMsg::Ping { v },
         }
     }
@@ -441,6 +604,15 @@ impl BridgeMsg {
             Self::Tabs { v, tabs } => {
                 version(*v)?;
                 check_tabs(tabs)?;
+            }
+            Self::Sources {
+                v,
+                sources,
+                lockable,
+            } => {
+                version(*v)?;
+                check_sources(sources)?;
+                check_groups(lockable)?;
             }
             Self::Ping { v } => version(*v)?,
         }
@@ -526,6 +698,106 @@ mod tests {
             ExtMsg::parse(many.as_bytes()).is_err(),
             "more tabs than allowed"
         );
+    }
+
+    #[test]
+    fn a_tab_may_say_how_the_source_policy_judges_it() {
+        let with = |source: &str| {
+            let text = tab("h", None).replace(
+                r#""active":true"#,
+                &format!(r#""active":true,"source":{source}"#),
+            );
+            ExtMsg::parse(text.as_bytes())
+        };
+        let ExtMsg::Tabs { tabs, .. } = with(r#"{"group":"social","state":"locked"}"#).unwrap()
+        else {
+            panic!("tabs")
+        };
+        let source = tabs[0].source.as_ref().unwrap();
+        assert_eq!(source.group.as_deref(), Some("social"));
+        assert_eq!(source.state, SourceState::Locked);
+        assert!(with(r#"{"group":null,"state":"unknown"}"#).is_ok());
+        assert!(
+            with("null").is_ok(),
+            "an extension that does not know better"
+        );
+        for bad in [
+            r#"{"group":"social","state":"open"}"#,
+            r#"{"group":"<b>","state":"locked"}"#,
+            r#"{"group":"social","state":"locked","drm":false}"#,
+            r#"{"group":"social"}"#,
+        ] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn sources() -> Sources {
+        Sources {
+            on: true,
+            unlocked: vec!["social".into()],
+            own: vec!["tv.home.lan".into(), "10.0.0.7".into()],
+            learning: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_source_policy_goes_both_ways_and_is_checked() {
+        type Case<'a> = (&'a str, &'a dyn Fn(&mut Sources));
+        for m in [HostMsg::sources(None), HostMsg::sources(Some(sources()))] {
+            assert_eq!(HostMsg::parse(&m.to_bytes().unwrap()).unwrap(), m);
+        }
+        let report = |change: &dyn Fn(&mut Sources)| {
+            let mut sources = sources();
+            change(&mut sources);
+            let msg = ExtMsg::Sources {
+                v: 1,
+                sources,
+                lockable: vec!["obfuscated".into(), "social".into()],
+            };
+            ExtMsg::parse(&serde_json::to_vec(&msg).unwrap())
+        };
+        assert!(report(&|_| {}).is_ok());
+        assert!(report(&|s| s.own = vec!["a.example".into(); MAX_SOURCE_HOSTS]).is_ok());
+        let bad: [Case; 6] = [
+            ("a host with a path", &|s| s.own.push("a.example/x".into())),
+            ("an upper case host", &|s| {
+                s.learning.push("A.example".into());
+            }),
+            ("an empty host", &|s| s.own.push(String::new())),
+            ("too many hosts", &|s| {
+                s.own = vec!["a.example".into(); MAX_SOURCE_HOSTS + 1];
+            }),
+            ("a group with markup", &|s| s.unlocked.push("<i>".into())),
+            ("too many groups", &|s| {
+                s.unlocked = vec!["a".into(); MAX_SOURCE_GROUPS + 1];
+            }),
+        ];
+        for (what, change) in bad {
+            assert!(report(change).is_err(), "{what}");
+        }
+        // No way to say anything about DRM.
+        let drm = r#"{"t":"sources","v":1,"set":{"on":true,"unlocked":[],"own":[],"learning":[],"drm":true}}"#;
+        assert!(HostMsg::parse(drm.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_typed_host_is_cleaned_as_the_extension_cleans_it() {
+        // The same cases as in extension/scripts/test-source-policy.mjs.
+        for (typed, clean) in [
+            (" HTTPS://Tv.Home.Lan:8096/web ", Some("tv.home.lan")),
+            ("..tv.home.lan.", Some("tv.home.lan")),
+            ("10.0.0.7", Some("10.0.0.7")),
+            ("a.example?x=1", Some("a.example")),
+            ("bad host", None),
+            ("a..b", None),
+            ("", None),
+            ("://a.example", None),
+            ("a.example:port", None),
+            ("m\u{fc}ller.example", None),
+        ] {
+            assert_eq!(clean_host(typed).as_deref(), clean, "{typed}");
+        }
+        assert_eq!(clean_host(&"x".repeat(300)), None);
     }
 
     #[test]

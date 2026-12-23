@@ -37,7 +37,7 @@ alone, by design. Respect the terms of the sites you use it on; see the
 - Mobile (Firefox for Android, in progress, own devices only, no store): the extension has a
   source policy, on by default on the desktop too, that taps released sources and unlisted sites
   and keeps groups such as obfuscated services and social media locked until you unlock them
-  (popup, *Sources*); never DRM. The popup has a start page and one page per group of settings, in English and German. A build script
+  (popup, *Sources*, or the app's *Settings*); never DRM. The popup has a start page and one page per group of settings, in English and German. A build script
   makes the Firefox variant and its `.xpi`. Two targets on the phone (code done, hand run on a phone pending): a
   recording saved on the device (`streamtap-sink replay` reads it on the PC), and the sink on the PC over your
   tailnet (Tailscale Serve, or a Headscale that issues certificates): the sink stays on loopback, each phone is

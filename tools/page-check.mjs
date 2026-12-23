@@ -94,6 +94,9 @@ try {
   }
 
   // What is typed and not saved survives a redraw, also when the focus is elsewhere.
+  check("app: the source policy of the browser is in its fields", (await page.inputValue("#src-own")) === "tv.example.invalid" && (await page.isVisible("#src-form")) && (await page.locator("#src-groups input").count()) === 2);
+  await page.fill("#src-own", "typed.example");
+  await page.locator("#src-groups input").first().check();
   await page.fill("#port", "17999");
   await page.fill("#dir", "D:/typed");
   await page.fill("#tailnet", "typed.example.ts.net");
@@ -103,6 +106,17 @@ try {
     render(state.snap);
   });
   const typed = await page.evaluate(() => [$("port").value, $("dir").value, $("tailnet").value]);
+  check("app: typed sources survive a redraw", (await page.inputValue("#src-own")) === "typed.example" && (await page.locator("#src-groups input").first().isChecked()));
+  if (shots) {
+    await page.locator("#settings").screenshot({ path: join(shots, "app-settings.png") });
+    await page.locator("#browser").screenshot({ path: join(shots, "app-browser.png") });
+  }
+  await page.evaluate(() => {
+    state.snap.browser.link.connections[0].sources = null;
+    state.signature = "";
+    render(state.snap);
+  });
+  check("app: without a browser that told its policy the form is gone", !(await page.isVisible("#src-form")) && (await page.isVisible("#src-hint")));
   check("app: typed settings survive a redraw", typed.join() === "17999,D:/typed,typed.example.ts.net", typed.join());
   // A saved field is the stored value again (the values of the stand-in are typed back, so the rest of the check sees them).
   await page.fill("#port", "17650");

@@ -282,5 +282,11 @@ else npInit({
   mediaTabs: () =>
     [...tabs]
       .filter(([, t]) => t.ms.size > 0)
-      .map(([id, t]) => ({ id, url: t.url, title: t.title, drm: t.drm.length > 0 })),
+      .map(([id, t]) => ({ id, url: t.url, title: t.title, drm: t.drm.length > 0, frames: [...t.ms.values()].map((m) => m.frameUrl) })),
+  judge: async (tab) => spJudgeTab(tab.url, tab.frames, spSettings(await chrome.storage.local.get(SP_STORAGE_KEYS))),
+  sources: () => spOverview(null),
+  storeSources: (set) => spStore(set),
+});
+if (FLAVOR.nativePairing !== false) chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && SP_STORAGE_KEYS.some((k) => k in changes)) npSourcesChanged();
 });

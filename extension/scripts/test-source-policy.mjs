@@ -28,16 +28,17 @@ const until = async (f, ms = 1000) => {
 // ---- the module ---------------------------------------------------------------
 {
   const stored = {};
+  const written = [];
   const ctx = vm.createContext({
     URL,
     console,
     chrome: {
       runtime: { lastError: null },
-      storage: { local: { get: (keys, cb) => cb(Object.fromEntries(keys.filter((k) => k in stored).map((k) => [k, stored[k]]))) } },
+      storage: { local: { get: (keys, cb) => cb(Object.fromEntries(keys.filter((k) => k in stored).map((k) => [k, stored[k]]))), set: async (o) => void written.push(JSON.parse(JSON.stringify(o))) } },
     },
   });
-  vm.runInContext(src("source-policy.js") + "\n;globalThis.__sp = { spSettings, spClassify, spJudge, spCleanHost, spState };", ctx, { filename: "source-policy.js" });
-  const { spSettings, spClassify, spJudge, spCleanHost, spState } = ctx.__sp;
+  vm.runInContext(src("source-policy.js") + "\n;globalThis.__sp = { spSettings, spClassify, spJudge, spCleanHost, spState, spJudgeTab, spStore };", ctx, { filename: "source-policy.js" });
+  const { spSettings, spClassify, spJudge, spCleanHost, spState, spJudgeTab, spStore } = ctx.__sp;
   const on = (extra = {}) => spSettings({ sourcePolicy: "on", ...extra });
   const cls = (url, s = on()) => spClassify(url, s);
 
@@ -68,6 +69,33 @@ const until = async (f, ms = 1000) => {
   check(spCleanHost("bad host") === "" && spCleanHost("a..b") === "" && spCleanHost("x".repeat(300)) === "" && spCleanHost(5) === "", "malformed hosts are dropped");
   check(spCleanHost(" HTTPS://Tv.Home.Lan:8096/web ") === "tv.home.lan", "a host is cleaned of scheme, port, path and case");
   check(spSettings({ sourceOwnHosts: Array.from({ length: 500 }, (_, i) => `h${i}.example`) }).own.length === 200, "user host lists are bounded");
+
+  // The cases of the app's own cleaning (clean_host, desktop/crates/streamtap-host/src/proto.rs).
+  for (const [typed, clean] of [["..tv.home.lan.", "tv.home.lan"], ["10.0.0.7", "10.0.0.7"], ["a.example?x=1", "a.example"], ["", ""], ["://a.example", ""], ["a.example:port", ""], ["m\u00fcller.example", ""]]) {
+    check(spCleanHost(typed) === clean, `the host ${JSON.stringify(typed)} becomes ${JSON.stringify(clean)}`);
+  }
+
+  // The verdict on a tab, for the app's list.
+  {
+    const yt = "https://www.youtube.com/embed/1";
+    const site = "https://site.example/";
+    const tab = (url, frames, s = on()) => JSON.stringify(spJudgeTab(url, frames, s));
+    check(tab(yt, [yt]) === '{"group":"obfuscated","state":"locked"}', "a tab of a locked group is locked");
+    check(tab(site, [yt]) === '{"group":"obfuscated","state":"locked"}', "a tab whose only player is a locked frame is locked");
+    check(tab(yt, ["https://www.zdf.de/"]) === '{"group":"obfuscated","state":"locked"}', "every frame of a locked page is locked");
+    check(tab(site, [site, yt]) === '{"group":"obfuscated","state":"partly"}', "a tab with a locked and a free player is partly locked");
+    check(tab(yt, [yt], on({ sourceUnlocked: ["obfuscated"] })) === '{"group":"obfuscated","state":"unlocked"}', "an unlocked group is named with its tab");
+    check(tab("https://www.zdf.de/", []) === '{"group":"zdf","state":"released"}' && tab(site, [site]) === '{"group":null,"state":"unknown"}', "released and unknown tabs");
+    check(tab(yt, [yt], spSettings({ sourcePolicy: "off" })) === '{"group":null,"state":"off"}', "policy off: no tab is locked");
+  }
+
+  // The settings as the app sends them.
+  {
+    const good = { on: false, unlocked: ["social"], own: ["tv.home.lan"], learning: [] };
+    const bad = [null, {}, { ...good, on: "on" }, { ...good, unlocked: ["ard"] }, { ...good, unlocked: ["constructor"] }, { ...good, unlocked: "social" }, { ...good, own: ["A.example"] }, { ...good, own: [""] }, { ...good, learning: [5] }, { ...good, learning: Array(201).fill("a.example") }];
+    for (const b of bad) check((await spStore(b)) === false && written.length === 0, `settings that are not valid change nothing (${JSON.stringify(b).slice(0, 80)})`);
+    check((await spStore(good)) === true && JSON.stringify(written) === '[{"sourcePolicy":"off","sourceUnlocked":["social"],"sourceOwnHosts":["tv.home.lan"],"sourceLearningHosts":[]}]', "valid settings are stored under the popup's keys");
+  }
 
   // The verdict for a frame.
   const offS = spSettings({ sourcePolicy: "off" });

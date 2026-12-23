@@ -2,7 +2,7 @@
 // placeholders in English and German, t() and the language choice), that every key
 // index.html and app.js use exists, and that both themes in style.css keep readable
 // contrast (WCAG ratios) for every text and control colour pair the UI uses. Then
-// app.js runs against a fake DOM and fake commands (the revoke flow, the config warning, the phones panel).
+// app.js runs against a fake DOM and fake commands (the revoke flow, the source policy, the config warning, the phones panel).
 //
 //   node desktop/scripts/test-app-ui.mjs
 
@@ -231,8 +231,8 @@ class FakeEl {
   addEventListener(type, fn) {
     (this.listeners[type] ??= []).push(fn);
   }
-  fire(type) {
-    for (const fn of this.listeners[type] ?? []) fn({ preventDefault() {} });
+  fire(type, target) {
+    for (const fn of this.listeners[type] ?? []) fn({ preventDefault() {}, target });
   }
   setAttribute(k, v) {
     this.attrs[k] = String(v);
@@ -394,6 +394,69 @@ for (const failAfterRotation of [false, true]) {
   app.byId("token-copy").fire("click");
   await settle();
   check(app.copied.at(-1) === "new-token", `${what}: Copy gives the new token, not ${app.copied.at(-1)}`);
+}
+
+// The source policy of a paired browser: every group and state has its words, a locked tab says so and cannot be
+// captured, and the settings show and change what the extension holds.
+{
+  const policy = readFileSync(join(ui, "..", "..", "..", "..", "extension", "src", "source-policy.js"), "utf8");
+  const groups = [...policy.matchAll(/^  (\w+): \{$|^  (\w+): \{ state:/gm)].map((m) => m[1] ?? m[2]);
+  check(groups.includes("social") && groups.includes("ard"), `the groups of the extension are found (${groups})`);
+  for (const g of groups) if (g !== "ard" && g !== "zdf") check(`src.${g}` in en, `no words for the source group ${g}`);
+  for (const s of ["off", "released", "unlocked", "unknown", "locked", "partly"]) check(`src.${s}` in en, `no words for the source state ${s}`);
+
+  const all = (node) => [node, ...(node?.children ?? []).flatMap(all)];
+  const tab = (id, state, more = {}) => ({ id, title: `t${id}`, host: "h", favicon: null, drm: false, tapping: false, active: false, source: { group: "social", state }, ...more });
+  const conn = (id, sources, tabs = []) => ({ id, approved: true, browser: "chrome", profile: `p${id}`, tabs, sources });
+  const held = { on: true, unlocked: [], own: ["tv.lan"], learning: [], lockable: ["obfuscated", "social"] };
+  const snap = structuredClone(SNAPSHOT);
+  snap.sink.state = "running";
+  snap.browser.link.connections = [conn(3, held, [tab(1, "locked"), tab(2, "partly"), tab(4, "locked", { tapping: true }), { ...tab(5, ""), source: null }]), conn(4, { ...held, own: ["nas.lan"] })];
+  const sent = [];
+  let refuse = "";
+  const app = loadApp({
+    get_settings: () => SETTINGS,
+    snapshot: () => snap,
+    phone_devices: () => [],
+    browser_sources: ({ conn: id, sources }) => {
+      if (refuse) throw refuse;
+      sent.push([id, sources]);
+      Object.assign(snap.browser.link.connections.find((c) => c.id === id).sources, sources, { own: ["tv.lan", "new.lan"] });
+      return null;
+    },
+  });
+  await settle();
+  const nodes = all(app.byId("tabs"));
+  const button = (id) => nodes.find((n) => n.attrs?.["data-fid"] === `tab:3:${id}`);
+  check("disabled" in button(1).attrs && !("disabled" in button(2).attrs) && !("disabled" in button(5).attrs), "a locked tab cannot be captured, a partly locked one and one without a verdict can");
+  check(!("disabled" in button(4).attrs) && button(4).textContent === "Stop", "a chosen tab that got locked can be stopped");
+  check(nodes.filter((n) => n.textContent === "social media - locked: nothing is copied (Settings, Sources)").length === 2, "a locked tab names its group and what that means");
+  check(!nodes.some((n) => n.textContent === "capturing"), "a chosen tab that is locked is not shown as capturing");
+
+  const own = app.byId("src-own");
+  const boxes = () => app.byId("src-groups").children.map((l) => l.children[0]);
+  check(app.byId("src-form").hidden === false && own.value === "tv.lan" && app.byId("src-on").checked === true && boxes().length === 2, "the settings show the policy of the first browser");
+  own.value = "tv.lan\nbad host";
+  boxes()[1].checked = true;
+  app.byId("src-form").fire("input", own);
+  app.page('state.signature = ""; render(state.snap)');
+  check(own.value === "tv.lan\nbad host" && boxes()[1].checked === true, "a redraw leaves what is typed alone");
+  refuse = '"bad host" is no host name';
+  app.byId("src-form").fire("submit");
+  await settle();
+  check(app.byId("src-error").hidden === false && app.byId("src-error").textContent.includes("bad host") && own.value.includes("bad host"), "a refused save says why and keeps what is typed");
+  check(app.byId("src-save").disabled === false, "the running sink does not lock the sources");
+  refuse = "";
+  app.byId("src-form").fire("submit");
+  await settle();
+  check(JSON.stringify(sent) === '[[3,{"on":true,"unlocked":["social"],"own":["tv.lan","bad host"],"learning":[""]}]]', `the change goes to the shown browser (${JSON.stringify(sent)})`);
+  check(own.value === "tv.lan\nnew.lan" && app.byId("src-error").hidden === true, "after the save the fields show what the browser holds");
+  app.byId("src-browser").value = "4";
+  app.byId("src-form").fire("input", app.byId("src-browser"));
+  check(own.value === "nas.lan", "another browser shows its own policy");
+  snap.browser.link.connections = [];
+  await app.page("refresh()");
+  check(app.byId("src-form").hidden === true && app.byId("src-hint").textContent === en.srcNone, "without a connected browser there is only a hint");
 }
 
 // The settings panel warns when broad groups may read config.json (SRV-14), with the

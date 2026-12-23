@@ -11,7 +11,10 @@
 //! - sends port and token only to a browser the user approved (now, or at an
 //!   earlier time: `pairings.json`), and never anything but a state before that;
 //! - keeps the tab list of each approved connection and passes a tap request
-//!   on only for a tab that connection reported.
+//!   on only for a tab that connection reported, and none that would capture
+//!   nothing (DRM, a locked source group);
+//! - keeps what each approved connection says about its source policy, and
+//!   passes the user's changes on.
 //!
 //! Page-controlled strings (titles, hosts) are already cleaned and bounded by
 //! the message schema; the UI shows them as text only.
@@ -27,7 +30,8 @@ use serde::Serialize;
 use streamtap_host::auth::{self, Role};
 use streamtap_host::framing::read_line;
 use streamtap_host::proto::{
-    BridgeMsg, HostMsg, Pairing, TabInfo, ALLOWED_ORIGIN, BRIDGE_FILE, MAX_BRIDGE_LINE,
+    clean_host, BridgeMsg, HostMsg, Pairing, SourceState, Sources, TabInfo, TabSource,
+    ALLOWED_ORIGIN, BRIDGE_FILE, MAX_BRIDGE_LINE, MAX_SOURCE_HOSTS,
 };
 
 use crate::pairings::{Approval, Store};
@@ -57,6 +61,18 @@ struct Conn {
     who: Option<Who>,
     approved: bool,
     tabs: Vec<TabInfo>,
+    sources: Option<SourcesView>,
+    /// How often this browser told its source policy.
+    sources_told: u64,
+}
+
+/// The source policy of a browser profile as its extension reported it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct SourcesView {
+    #[serde(flatten)]
+    pub(crate) set: Sources,
+    /// The groups that are locked by default.
+    pub(crate) lockable: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -68,6 +84,15 @@ struct Who {
 }
 
 impl Conn {
+    /// What a browser gets when it is approved: where to send, and the
+    /// question how its source policy is set.
+    fn welcome(&mut self, creds: &Credentials) {
+        self.approved = true;
+        self.push(&HostMsg::state(Pairing::Approved));
+        self.push(&HostMsg::credentials(creds.port, creds.token.expose()));
+        self.push(&HostMsg::sources(None));
+    }
+
     fn push(&mut self, msg: &HostMsg) {
         if let Ok(mut line) = serde_json::to_vec(msg) {
             line.push(b'\n');
@@ -101,6 +126,7 @@ pub(crate) struct TabView {
     pub(crate) drm: bool,
     pub(crate) tapping: bool,
     pub(crate) active: bool,
+    pub(crate) source: Option<TabSource>,
 }
 
 #[derive(Serialize)]
@@ -112,6 +138,8 @@ pub(crate) struct ConnView {
     pub(crate) profile: String,
     pub(crate) approved: bool,
     pub(crate) tabs: Vec<TabView>,
+    /// None until the extension said it (an older one never does).
+    pub(crate) sources: Option<SourcesView>,
 }
 
 #[derive(Serialize)]
@@ -177,6 +205,8 @@ impl Hub {
                 who: None,
                 approved: false,
                 tabs: Vec::new(),
+                sources: None,
+                sources_told: 0,
             },
         );
         Some(id)
@@ -240,9 +270,7 @@ impl Hub {
             version: version.to_string(),
         });
         if known {
-            conn.approved = true;
-            conn.push(&HostMsg::state(Pairing::Approved));
-            conn.push(&HostMsg::credentials(creds.port, creds.token.expose()));
+            conn.welcome(&creds);
         } else {
             conn.push(&HostMsg::state(Pairing::Pending));
         }
@@ -255,6 +283,77 @@ impl Hub {
                 c.tabs = tabs;
             }
         }
+    }
+
+    /// The source policy of an approved connection; from an unapproved one it is ignored.
+    pub(crate) fn sources(&self, id: u64, set: Sources, lockable: Vec<String>) {
+        if let Some(c) = self.lock().conns.get_mut(&id) {
+            if c.approved {
+                c.sources = Some(SourcesView { set, lockable });
+                c.sources_told += 1;
+            }
+        }
+    }
+
+    /// Asks the browser of connection `id` to take these settings of its source
+    /// policy. The hosts come as typed; one that is none is named in the error,
+    /// and nothing is sent then.
+    pub(crate) fn request_sources(&self, id: u64, mut set: Sources) -> Result<(), String> {
+        for hosts in [&mut set.own, &mut set.learning] {
+            let mut clean: Vec<String> = Vec::new();
+            for typed in hosts.iter().filter(|h| !h.trim().is_empty()) {
+                let host = clean_host(typed).ok_or_else(|| {
+                    let typed: String = typed.trim().chars().take(60).collect();
+                    format!("\"{typed}\" is no host name")
+                })?;
+                if !clean.contains(&host) {
+                    clean.push(host);
+                }
+            }
+            if clean.len() > MAX_SOURCE_HOSTS {
+                return Err(format!("more than {MAX_SOURCE_HOSTS} hosts in one list"));
+            }
+            *hosts = clean;
+        }
+        let mut g = self.lock();
+        let c = g
+            .conns
+            .get_mut(&id)
+            .ok_or("this browser is not connected")?;
+        let known = c
+            .sources
+            .as_ref()
+            .filter(|_| c.approved)
+            .ok_or("this browser has not told its source policy")?;
+        if !set.unlocked.iter().all(|g| known.lockable.contains(g)) {
+            return Err("this browser has no such group to unlock".into());
+        }
+        let msg = HostMsg::sources(Some(set));
+        msg.to_bytes()
+            .map_err(|_| "the lists are too long together")?;
+        c.push(&msg);
+        Ok(())
+    }
+
+    /// As `request_sources`, and waits until the browser told what it holds
+    /// now, so the page shows that and not the settings before the change.
+    pub(crate) fn change_sources(
+        &self,
+        id: u64,
+        set: Sources,
+        limit: Duration,
+    ) -> Result<(), String> {
+        let told = |h: &Self| h.lock().conns.get(&id).map(|c| c.sources_told);
+        let before = told(self);
+        self.request_sources(id, set)?;
+        let start = Instant::now();
+        while start.elapsed() < limit {
+            if told(self) != before {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err("the browser did not answer".into())
     }
 
     /// The user's answer to a pending pairing.
@@ -280,9 +379,7 @@ impl Hub {
             approved_at: now_secs(),
         })?;
         if let Some(c) = g.conns.get_mut(&id) {
-            c.approved = true;
-            c.push(&HostMsg::state(Pairing::Approved));
-            c.push(&HostMsg::credentials(creds.port, creds.token.expose()));
+            c.welcome(&creds);
         }
         Ok(())
     }
@@ -307,7 +404,9 @@ impl Hub {
     }
 
     /// Asks the browser of connection `id` to switch capture of `tab`. Only a
-    /// tab that connection reported is accepted.
+    /// tab that connection reported is accepted, and to switch on only one
+    /// the extension would copy: a refusal here is better than a capture that
+    /// silently stays empty.
     pub(crate) fn request_tap(&self, id: u64, tab: u32, on: bool) -> Result<(), String> {
         let mut g = self.lock();
         let c = g
@@ -317,8 +416,20 @@ impl Hub {
         if !c.approved {
             return Err("this browser is not paired".into());
         }
-        if !c.tabs.iter().any(|t| t.id == tab) {
-            return Err("this tab is not in the list (any more)".into());
+        let t = c
+            .tabs
+            .iter()
+            .find(|t| t.id == tab)
+            .ok_or("this tab is not in the list (any more)")?;
+        if on && t.drm {
+            return Err("this tab is DRM-protected".into());
+        }
+        if on
+            && t.source
+                .as_ref()
+                .is_some_and(|s| s.state == SourceState::Locked)
+        {
+            return Err("the source group of this tab is locked (Settings, Sources)".into());
         }
         c.push(&HostMsg::tap(tab, on));
         Ok(())
@@ -374,8 +485,10 @@ impl Hub {
                             drm: t.drm,
                             tapping: t.tapping,
                             active: t.active,
+                            source: t.source.clone(),
                         })
                         .collect(),
+                    sources: c.sources.clone(),
                 })
             })
             .collect();
@@ -561,6 +674,9 @@ fn serve_connection(hub: &Hub, stream: TcpStream, key: &Token) {
         };
         match msg {
             BridgeMsg::Tabs { tabs, .. } => hub.tabs(id, tabs),
+            BridgeMsg::Sources {
+                sources, lockable, ..
+            } => hub.sources(id, sources, lockable),
             BridgeMsg::Ping { .. } => {}
             BridgeMsg::Hello { .. } => break,
         }
@@ -642,7 +758,134 @@ mod tests {
             drm: false,
             tapping: false,
             active: true,
+            source: None,
         }
+    }
+
+    fn policy(own: &[&str], unlocked: &[&str]) -> Sources {
+        let list = |l: &[&str]| l.iter().map(|s| (*s).to_string()).collect();
+        Sources {
+            on: true,
+            unlocked: list(unlocked),
+            own: list(own),
+            learning: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_source_policy_is_asked_for_shown_and_changed_for_a_paired_browser_only() {
+        let (h, dir) = hub("sources");
+        let (id, w) = connect(&h);
+        hello(&h, id, "profile-aaaa");
+        let lockable = vec!["obfuscated".to_string(), "social".to_string()];
+        h.sources(id, policy(&[], &[]), lockable.clone());
+        assert!(
+            h.view().connections[0].sources.is_none(),
+            "not paired, not kept"
+        );
+        assert!(h.request_sources(id, policy(&[], &[])).is_err());
+
+        h.decide(id, true).unwrap();
+        assert_eq!(*w.sent().last().unwrap(), HostMsg::sources(None));
+        assert!(
+            h.request_sources(id, policy(&[], &[])).is_err(),
+            "an extension that never answered cannot be set"
+        );
+        h.sources(id, policy(&["tv.lan"], &[]), lockable);
+        let view = serde_json::to_value(h.view().connections[0].sources.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            view,
+            serde_json::json!({"on": true, "unlocked": [], "own": ["tv.lan"], "learning": [],
+                "lockable": ["obfuscated", "social"]})
+        );
+
+        let typed = policy(
+            &[" https://TV.lan:8096/ ", "", "tv.lan", "nas.lan"],
+            &["social"],
+        );
+        h.request_sources(id, typed).unwrap();
+        assert_eq!(
+            *w.sent().last().unwrap(),
+            HostMsg::sources(Some(policy(&["tv.lan", "nas.lan"], &["social"])))
+        );
+        let before = w.sent().len();
+        let bad = h.request_sources(id, policy(&["tv.lan", "no host"], &[]));
+        assert_eq!(bad, Err("\"no host\" is no host name".to_string()));
+        assert!(h.request_sources(id, policy(&[], &["drm"])).is_err());
+        let long: Vec<String> = (0..MAX_SOURCE_HOSTS)
+            .map(|i| format!("{}{i}.example", "x".repeat(200)))
+            .collect();
+        let long: Vec<&str> = long.iter().map(String::as_str).collect();
+        assert!(
+            h.request_sources(id, policy(&long, &[])).is_err(),
+            "more than the browser takes in one message"
+        );
+        assert_eq!(w.sent().len(), before, "nothing refused was sent");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_of_the_source_policy_waits_for_the_answer_of_the_browser() {
+        let (h, dir) = hub("sources-wait");
+        let (id, w) = connect(&h);
+        hello(&h, id, "profile-aaaa");
+        h.decide(id, true).unwrap();
+        h.sources(id, policy(&[], &[]), Vec::new());
+        let silent = h.change_sources(id, policy(&["a.lan"], &[]), Duration::from_millis(60));
+        assert_eq!(silent, Err("the browser did not answer".to_string()));
+        std::thread::scope(|s| {
+            let change =
+                s.spawn(|| h.change_sources(id, policy(&["b.lan"], &[]), Duration::from_secs(20)));
+            let asked = HostMsg::sources(Some(policy(&["b.lan"], &[])));
+            while !w.sent().contains(&asked) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!change.is_finished(), "nothing told yet");
+            h.sources(id, policy(&["b.lan"], &[]), Vec::new());
+            assert_eq!(change.join().unwrap(), Ok(()));
+        });
+        let held = h.view().connections[0].sources.clone().unwrap();
+        assert_eq!(held.set.own, ["b.lan"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_tab_that_would_capture_nothing_is_refused_with_the_reason() {
+        let (h, dir) = hub("locked");
+        let (id, w) = connect(&h);
+        hello(&h, id, "profile-aaaa");
+        h.decide(id, true).unwrap();
+        let judged = |n: u32, state| TabInfo {
+            source: Some(TabSource {
+                group: Some("social".into()),
+                state,
+            }),
+            ..tab(n)
+        };
+        let mut drm = tab(4);
+        drm.drm = true;
+        h.tabs(
+            id,
+            vec![
+                judged(1, SourceState::Locked),
+                judged(2, SourceState::Partly),
+                judged(3, SourceState::Unlocked),
+                drm,
+            ],
+        );
+        let before = w.sent().len();
+        let locked = h.request_tap(id, 1, true).unwrap_err();
+        assert!(locked.contains("locked"), "{locked}");
+        assert!(h.request_tap(id, 4, true).unwrap_err().contains("DRM"));
+        assert_eq!(w.sent().len(), before);
+        // Switching off is always possible: the group may have been locked since.
+        h.request_tap(id, 1, false).unwrap();
+        h.request_tap(id, 2, true).unwrap();
+        h.request_tap(id, 3, true).unwrap();
+        assert_eq!(w.sent().len(), before + 3);
+        let shown = &h.view().connections[0].tabs[0];
+        assert_eq!(shown.source.as_ref().unwrap().state, SourceState::Locked);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

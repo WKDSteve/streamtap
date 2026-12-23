@@ -138,7 +138,7 @@ const makeWorld = (opts = {}) => {
   vm.runInContext(src("native-pairing.js"), ctx, { filename: "native-pairing.js" });
   world.run = (code) => vm.runInContext(code, ctx);
   world.start = () => {
-    ctx.__deps = { mediaTabs: () => world.media };
+    ctx.__deps = { mediaTabs: () => world.media, ...opts.deps };
     world.run("npInit(__deps)");
   };
   world.port = () => ports.at(-1);
@@ -289,6 +289,66 @@ const tabsSent = (w) => w.port().sent.filter((m) => m.t === "tabs");
   await w3.fire();
   check(tabsSent(w3).at(-1).tabs[0].favicon === null, "a failing favicon request leaves the tab in the list without an icon");
   check(tabsSent(w3).at(-1).tabs.length === 1, "the tab list does not depend on the favicon");
+}
+
+// --- the source policy ----------------------------------------------------------------
+{
+  const policy = { verdict: null, on: true, unlocked: [], own: ["tv.lan"], learning: [], lockable: ["obfuscated", "social"] };
+  const stored = [];
+  const w = makeWorld({
+    media: [
+      { id: 5, url: "https://locked.example/", title: "l", drm: false },
+      { id: 6, url: "https://free.example/", title: "f", drm: false },
+    ],
+    deps: {
+      judge: async (t) => (t.url.includes("locked") && !policy.unlocked.length ? { group: "social", state: "locked" } : { group: null, state: "unknown" }),
+      sources: async () => policy,
+      storeSources: async (set) => {
+        stored.push(set);
+        policy.unlocked = set.unlocked;
+        return true;
+      },
+    },
+  });
+  const sources = () => w.port().sent.filter((m) => m.t === "sources");
+  w.start();
+  await flush();
+  w.port().emit({ v: 1, t: "sources", set: { on: false, unlocked: ["social"], own: [], learning: [] } });
+  await flush();
+  check(stored.length === 0 && sources().length === 0, "before the approval the app neither reads nor changes the source policy");
+  await approve(w);
+  await w.fire();
+  w.run("npSourcesChanged()");
+  await w.fire();
+  check(sources().length === 0 && tabsSent(w).at(-1).tabs.every((t) => !("source" in t)), "an app that never asked hears nothing of the policy (it would end the link)");
+
+  w.port().emit({ v: 1, t: "sources", set: null });
+  await flush();
+  await w.fire();
+  check(
+    JSON.stringify(sources()) === '[{"v":1,"t":"sources","sources":{"on":true,"unlocked":[],"own":["tv.lan"],"learning":[]},"lockable":["obfuscated","social"]}]',
+    `asked, the settings are sent with the schema's fields (got ${JSON.stringify(sources())})`
+  );
+  check(JSON.stringify(tabsSent(w).at(-1).tabs.map((t) => t.source)) === '[{"group":"social","state":"locked"},{"group":null,"state":"unknown"}]', "every tab of the list says how the policy judges it");
+
+  const lists = tabsSent(w).length;
+  w.port().emit({ v: 1, t: "tap", tab: 5, on: true });
+  await flush();
+  await w.fire();
+  check(w.reloads.length === 0 && (await w.run("npTapState(5)")).on === false, "a locked tab is not switched on");
+  check(tabsSent(w).length === lists + 1, "and the app is told the list again");
+  w.port().emit({ v: 1, t: "tap", tab: 6, on: true });
+  await flush();
+  check(w.reloads.join() === "6", "a tab that is not locked is switched on");
+
+  w.port().emit({ v: 1, t: "sources", set: { on: true, unlocked: ["social"], own: [], learning: [] } });
+  await flush();
+  await w.fire();
+  check(stored.length === 1 && sources().length === 2 && sources()[1].sources.unlocked.join() === "social", "a change is stored and answered with what holds now");
+  check(tabsSent(w).at(-1).tabs[0].source.state === "unknown", "and the list follows");
+  w.port().emit({ v: 1, t: "tap", tab: 5, on: true });
+  await flush();
+  check(w.reloads.join() === "6,5", "an unlocked tab is switched on");
 }
 
 // --- tap on / off -------------------------------------------------------------------

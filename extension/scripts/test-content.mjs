@@ -248,6 +248,7 @@ const bgCtx = vm.createContext({
       },
       setBadgeBackgroundColor: () => Promise.resolve(),
     },
+    storage: { onChanged: { addListener: () => {} } },
     tabs: { onRemoved: { addListener: () => {} }, onUpdated: { addListener: () => {} } },
   },
 });

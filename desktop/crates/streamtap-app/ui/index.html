@@ -119,6 +119,25 @@
         <button id="settings-save" type="submit" class="primary" data-i18n="save">Save</button>
       </div>
     </form>
+    <h3 data-i18n="sources"></h3>
+    <p id="src-hint" class="hint"></p>
+    <form id="src-form" hidden>
+      <label for="src-browser" data-i18n="browserFallback"></label>
+      <select id="src-browser"></select>
+      <label class="check"><input id="src-on" type="checkbox"> <span data-i18n="srcOn"></span></label>
+      <fieldset>
+        <legend data-i18n="srcUnlock"></legend>
+        <div id="src-groups"></div>
+      </fieldset>
+      <label for="src-own" data-i18n="srcOwn"></label>
+      <textarea id="src-own" spellcheck="false" autocorrect="off"></textarea>
+      <label for="src-learning" data-i18n="srcLearning"></label>
+      <textarea id="src-learning" spellcheck="false" autocorrect="off"></textarea>
+      <p id="src-error" class="hint bad" role="alert" hidden></p>
+      <div class="row">
+        <button id="src-save" type="submit" class="primary" data-i18n="save"></button>
+      </div>
+    </form>
     <!-- Outside the form: language and theme stay changeable while the sink runs. -->
     <h3 data-i18n="appearance">Appearance</h3>
     <div class="row prefs">

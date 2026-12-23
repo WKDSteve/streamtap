@@ -12,6 +12,10 @@
 // default for a paired browser is "selected" mode, where only the tabs the user
 // chose in the app are tapped (storage key tapMode).
 //
+// The app may also show and change the source policy (source-policy.js), which
+// stays stored here. It asks first: an app that does not know the message would
+// end the link on it, so nothing about the policy leaves before that.
+//
 // Everything that arrives from the host is checked field by field; everything
 // that leaves is built here (page-controlled strings are cleaned and bounded).
 // The token is never logged.
@@ -38,7 +42,10 @@ const NP_RETRY_ALARM = "streamtap-np-retry";
 const NP_PAIRINGS = ["pending", "approved", "denied", "revoked"];
 
 const np = {
-  deps: null, // { mediaTabs(): [{ id, url, title, drm }] }
+  // { mediaTabs(): [{ id, url, title, drm, frames }], judge(tab): Promise<{ group, state }>,
+  //   sources(): Promise<overview>, storeSources(set): Promise<boolean> }
+  deps: null,
+  sourcesAsked: false, // the app of this connection knows the source policy
   port: null,
   status: { connected: false, pairing: null, error: null },
   selected: new Set(), // tab ids that are tapped (mode "selected")
@@ -176,6 +183,11 @@ const npSetTap = async (tabId, on) => {
   const origin = media ? npOriginOf(media.url) : "";
   if (on && !origin) return false;
   if (on === np.selected.has(tabId)) return true;
+  // The content scripts of a locked tab copy nothing: refused, and the list says why.
+  if (on && (await npJudge(media))?.state === "locked") {
+    npScheduleSend(true);
+    return false;
+  }
   const next = new Set(np.selected);
   if (on) {
     if (next.size >= NP_MAX_TABS) return false;
@@ -258,6 +270,8 @@ const npActiveIds = async () => {
   }
 };
 
+const npJudge = async (tab) => (np.deps.judge ? np.deps.judge(tab) : null);
+
 const npTabList = async () => {
   const active = await npActiveIds();
   const media = np.deps.mediaTabs().slice(0, NP_MAX_TABS);
@@ -272,6 +286,7 @@ const npTabList = async () => {
       drm: t.drm === true,
       tapping: np.selected.has(t.id),
       active: active.has(t.id),
+      ...(np.sourcesAsked ? { source: await npJudge(t) } : {}),
     });
   }
   return out;
@@ -290,12 +305,25 @@ const npSend = (msg) => {
 const npSendTabs = async (force) => {
   if (!np.port || np.status.pairing !== "approved") return;
   const tabsList = await npTabList();
-  const sig = JSON.stringify(tabsList.map((t) => [t.id, t.title, t.host, t.drm, t.tapping, t.active, !!t.favicon]));
+  const sig = JSON.stringify(tabsList.map((t) => [t.id, t.title, t.host, t.drm, t.tapping, t.active, !!t.favicon, t.source]));
   if (!force && sig === np.lastSig) return;
   np.lastSig = sig;
   np.lastSentAt = Date.now();
   // The favicon is left out when absent (the host's schema allows a missing one).
   npSend({ v: NP_PROTOCOL, t: "tabs", tabs: tabsList.map((t) => (t.favicon ? t : { ...t, favicon: null })) });
+};
+
+const npSendSources = async () => {
+  if (!np.sourcesAsked || np.status.pairing !== "approved") return;
+  const { on, unlocked, own, learning, lockable } = await np.deps.sources();
+  npSend({ v: NP_PROTOCOL, t: "sources", sources: { on, unlocked, own, learning }, lockable });
+};
+
+// The stored source policy changed, in the popup or by the app (background.js): the app sees both the settings and
+// what they make of the tabs.
+const npSourcesChanged = () => {
+  npSendSources().catch(() => {});
+  npScheduleSend(false);
 };
 
 // Called when the registry changed; coalesced to one list per second.
@@ -370,6 +398,13 @@ const npOnMessage = async (m) => {
       break;
     case "tap":
       if (np.status.pairing === "approved") await npSetTap(m.tab, m.on);
+      break;
+    case "sources":
+      if (np.status.pairing !== "approved" || !np.deps.sources) return;
+      np.sourcesAsked = true;
+      // Answered in any case: after a refused change the app shows what still holds.
+      if (m.set) await np.deps.storeSources(m.set).catch(() => false);
+      npSourcesChanged();
       break;
     case "error":
       np.status.error = typeof m.code === "string" ? m.code.slice(0, 32) : "error";
@@ -449,6 +484,7 @@ const npConnect = () => {
     return;
   }
   np.port = port;
+  np.sourcesAsked = false;
   np.status = { connected: true, pairing: null, error: null };
   npChanged();
   port.onMessage.addListener((m) => {

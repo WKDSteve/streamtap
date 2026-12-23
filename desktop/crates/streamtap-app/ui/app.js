@@ -129,8 +129,8 @@ const saving = async (form, button, error, label, fields, fn) => {
     if (bad.length) $(bad[0]).focus();
   }
   $(form).setAttribute("aria-busy", "false");
-  // The sink running locks the button (renderSettings); the redraw below may not run when nothing else changed.
-  $(button).disabled = state.snap?.sink.state === "running";
+  // The sink running locks the button (renderSettings; not the sources); the redraw below may not run when nothing else changed.
+  $(button).disabled = button !== "src-save" && state.snap?.sink.state === "running";
   await refresh();
 };
 
@@ -399,6 +399,33 @@ const renderPairing = (snap) => {
   }
 };
 
+// ARD and ZDF are their own name.
+const srcName = (g) => (`src.${g}` in I18N.tables.en ? t(`src.${g}`) : g.toUpperCase());
+const srcLine = ({ group, state }) => `${group ? `${srcName(group)} - ` : ""}${t(`src.${state}`)}`;
+
+// The source policy lives in the extension: one set per browser that told it.
+const renderSources = (snap) => {
+  const conns = snap.browser.link.connections.filter((c) => c.sources);
+  $("src-form").hidden = !conns.length;
+  $("src-hint").textContent = t(conns.length ? "srcHint" : "srcNone");
+  if (!conns.length) return;
+  const conn = conns.find((c) => c.id === state.srcConn) ?? conns[0];
+  // What was typed was meant for a browser that is gone.
+  if (conn.id !== state.srcConn) state.dirty.delete("sources");
+  state.srcConn = conn.id;
+  $("src-browser").replaceChildren(...conns.map((c) => el("option", { value: c.id, text: profileLabel(c), selected: c === conn })));
+  if (state.dirty.has("sources")) return;
+  const s = conn.sources;
+  $("src-on").checked = s.on;
+  for (const k of ["own", "learning"]) $(`src-${k}`).value = s[k].join("\n");
+  $("src-groups").replaceChildren(...s.lockable.map((g) => {
+    const box = el("input", { type: "checkbox", "data-fid": `src:${g}` });
+    box.value = g;
+    box.checked = s.unlocked.includes(g);
+    return el("label", { class: "check" }, box, srcName(g));
+  }));
+};
+
 const renderBrowser = (snap) => {
   const b = snap.browser;
   const reg = $("browser-reg");
@@ -453,15 +480,16 @@ const renderBrowser = (snap) => {
                 faviconImg(tab.favicon),
                 el("span", { class: "tabtext" },
                   el("span", { class: "tabtitle", text: tab.title || tab.host || t("untitled") }),
-                  el("span", { class: "muted", text: tab.active ? t("visibleTab", { host: tab.host }) : tab.host })),
+                  el("span", { class: "muted", text: tab.active ? t("visibleTab", { host: tab.host }) : tab.host }),
+                  tab.source ? el("span", { class: tab.source.state === "locked" ? "hint bad" : "muted", text: srcLine(tab.source) }) : null),
                 tab.drm ? badge(t("badgeDrm"), "drm") : null,
-                tab.tapping ? badge(t("badgeCapturing"), "live") : null,
+                tab.tapping && tab.source?.state !== "locked" ? badge(t("badgeCapturing"), "live") : null,
                 el("button", {
                   type: "button",
                   class: tab.tapping ? "danger" : "primary",
                   "data-fid": `tab:${c.id}:${tab.id}`,
                   text: tab.tapping ? t("stop") : t("capture"),
-                  disabled: (!tab.tapping && !running) || (tab.drm && !tab.tapping),
+                  disabled: !tab.tapping && (!running || tab.drm || tab.source?.state === "locked"),
                   title: tab.drm ? t("drmTabTitle") : "",
                   onclick: () => run(t("capture"), () => invoke("browser_tap", { conn: c.id, tab: tab.id, on: !tab.tapping })),
                 }))))
@@ -618,6 +646,7 @@ const render = (snap) => {
   renderLog(snap);
   renderPairing(snap);
   renderBrowser(snap);
+  renderSources(snap);
   renderPhones(snap);
   if (focusId) document.querySelector(`[data-fid="${CSS.escape(focusId)}"]`)?.focus();
 };
@@ -781,6 +810,24 @@ $("settings-form").addEventListener("submit", (ev) => {
     state.settings = await invoke("save_settings", { port: Number($("port").value), capturesDir: $("dir").value, tailnet: state.settings?.tailnet ?? "" });
     state.dirty.delete("port");
     state.dirty.delete("dir");
+    toast(t("settingsSaved"));
+  });
+});
+
+$("src-form").addEventListener("input", (ev) => {
+  if (ev.target.id !== "src-browser") return state.dirty.add("sources");
+  state.srcConn = Number(ev.target.value);
+  state.dirty.delete("sources");
+  renderSources(state.snap);
+});
+$("src-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  saving("src-form", "src-save", "src-error", t("save"), [], async () => {
+    const lines = (id) => $(id).value.split("\n");
+    const unlocked = [...$("src-groups").children].map((c) => c.children[0]).filter((c) => c.checked).map((c) => c.value);
+    await invoke("browser_sources", { conn: state.srcConn, sources: { on: $("src-on").checked, unlocked, own: lines("src-own"), learning: lines("src-learning") } });
+    state.dirty.delete("sources");
+    state.signature = "";
     toast(t("settingsSaved"));
   });
 });

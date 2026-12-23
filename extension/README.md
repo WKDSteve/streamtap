@@ -46,7 +46,9 @@ project's planning notes. Never DRM: there is no setting for it.
 
 The popup's start page shows how the policy judges the current tab (by the URL the browser reported for it); its
 *Sources* page sets all of the above: the policy itself, one switch per locked group, and the own and learning hosts
-(one per line). Open tabs follow a change at once.
+(one per line). Open tabs follow a change at once. The desktop app shows and changes the same settings (*Settings*,
+*Sources*) for a paired browser that is connected; a set with one invalid field is refused whole. Its tab list says how
+the policy judges each tab, and a locked tab is not switched on.
 
 ## The popup
 
