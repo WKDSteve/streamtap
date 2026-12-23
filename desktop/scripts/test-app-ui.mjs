@@ -396,6 +396,39 @@ for (const failAfterRotation of [false, true]) {
   check(app.copied.at(-1) === "new-token", `${what}: Copy gives the new token, not ${app.copied.at(-1)}`);
 }
 
+const allText = (node) => [node.textContent, ...(node.children ?? []).map(allText)].join(" ");
+
+// Pairing and revoking say what this kind of peer may do and what happens: a browser's extension gets port and token,
+// a program of the API starts and stops captures and never had the token.
+for (const [language, words] of [
+  ["en", {
+    browser: { ask: ["extension", "port and token"], not: ["start and stop captures"], revoke: ["new token", "captures in progress end"], revokeNot: ["go on"] },
+    program: { ask: ["program", "start and stop captures", "titles", "hosts", "folders"], not: ["extension", "port and token"], revoke: ["stay as they are", "captures in progress go on"], revokeNot: ["new token", "captures in progress end"] },
+  }],
+  ["de", {
+    browser: { ask: ["Erweiterung", "Port und Token"], not: ["starten und stoppen"], revoke: ["neuen Token", "laufende Aufnahmen enden"], revokeNot: ["gehen weiter"] },
+    program: { ask: ["Programm", "starten und stoppen", "Titel", "Hosts", "Ordner"], not: ["Erweiterung", "Port und Token"], revoke: ["bleiben, wie sie sind", "laufende Aufnahmen gehen weiter"], revokeNot: ["neuen Token", "laufende Aufnahmen enden"] },
+  }],
+]) {
+  for (const [kind, browser, name] of [["browser", "chrome", "Chrome"], ["program", "my player (API)", "my player (API)"]]) {
+    const what = `${language}, ${kind}`;
+    const want = words[kind];
+    const snap = structuredClone(SNAPSHOT);
+    snap.sink.state = "running";
+    snap.browser.link.connections = [{ id: 7, approved: false, browser, profile: "ab12cd34", tabs: [], sources: null }];
+    snap.browser.link.approvals = [{ instance: "x-1", profile: "ab12cd34", browser, approved_at: 1, connected: true }];
+    const app = loadApp({ get_settings: () => ({ ...SETTINGS, language }), snapshot: () => snap, phone_devices: () => [] });
+    await settle();
+    const question = allText(app.byId("pairing"));
+    for (const w of [name, ...want.ask]) check(question.includes(w), `pairing (${what}) says "${w}": ${question}`);
+    for (const w of want.not) check(!question.includes(w), `pairing (${what}) does not say "${w}": ${question}`);
+    app.page(`askRevoke(${JSON.stringify(snap.browser.link.approvals[0])})`);
+    const text = app.byId("confirm-text").textContent;
+    for (const w of [name, "ab12cd34", ...want.revoke]) check(text.includes(w), `revoking (${what}) says "${w}": ${text}`);
+    for (const w of want.revokeNot) check(!text.includes(w), `revoking (${what}) does not say "${w}": ${text}`);
+  }
+}
+
 // The source policy of a paired browser: every group and state has its words, a locked tab says so and cannot be
 // captured, and the settings show and change what the extension holds.
 {
@@ -508,7 +541,6 @@ for (const [language, error, want] of [
 const EVIL = `<img src=x onerror=alert(1)>`;
 const PHONE = { id: "ab".repeat(16), name: EVIL, paired: 1700000000, last_used: null, open: 1 };
 const PAIRING = { tailnet: "pc.example.ts.net", link: "https://pc.example.ts.net/#streamtap-pair=1&code=" + "0f".repeat(16), code: "0f".repeat(16), ttl: 60, qr: ["101", "010", "111"] };
-const allText = (node) => [node.textContent, ...(node.children ?? []).map(allText)].join(" ");
 
 // Without a tailnet name, and with the sink stopped: said, and nothing is asked of the sink.
 for (const [tailnet, running, want] of [

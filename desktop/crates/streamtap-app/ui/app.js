@@ -372,9 +372,11 @@ const renderLog = (snap) => {
 // ---- browser link ---------------------------------------------------------
 
 const BROWSER_NAMES = { chrome: "Chrome", edge: "Edge", brave: "Brave" };
-const browserName = (id) => BROWSER_NAMES[id] ?? (id.endsWith("(API)") ? id : t("browserFallback"));
+// The app puts the mark behind the name of a program of the API; a browser can only be one of a few fixed words.
+const isProgram = (c) => c.browser.endsWith("(API)");
+const browserName = (id) => BROWSER_NAMES[id] ?? (isProgram({ browser: id }) ? id : t("browserFallback"));
 const REG_KEYS = { registered: "regRegistered", "not-registered": "regNotRegistered", stale: "regStale" };
-const profileLabel = (c) => t("browserProfile", { browser: browserName(c.browser), profile: c.profile });
+const profileLabel = (c) => t(isProgram(c) ? "programLabel" : "browserProfile", { browser: browserName(c.browser), profile: c.profile });
 
 // Page-controlled strings (titles, hosts) arrive cleaned and bounded from the app and
 // are set with textContent only. A favicon is shown only when it is an image data URL.
@@ -387,10 +389,12 @@ const renderPairing = (snap) => {
   const box = $("pairing");
   box.replaceChildren();
   for (const c of snap.browser.link.connections.filter((x) => !x.approved)) {
+    // A program of the API gets other rights than the extension: the user has to read what they agree to.
+    const program = isProgram(c);
     box.append(
       el("div", { class: "notice warn", role: "alert" },
-        el("strong", { text: t("pairPrompt", { browser: browserName(c.browser), profile: c.profile }) }),
-        el("span", { text: t("pairBody") }),
+        el("strong", { text: t(program ? "pairProgramPrompt" : "pairPrompt", { browser: browserName(c.browser), profile: c.profile }) }),
+        el("span", { text: t(program ? "pairProgramBody" : "pairBody") }),
         el("div", { class: "row" },
           el("button", { type: "button", class: "primary", "data-fid": `pair:${c.id}:yes`, text: t("approve"), onclick: () => run(t("approve"), () => invoke("browser_decide", { conn: c.id, approve: true })) }),
           el("button", { type: "button", "data-fid": `pair:${c.id}:no`, text: t("deny"), onclick: () => run(t("deny"), () => invoke("browser_decide", { conn: c.id, approve: false })) }),
@@ -700,13 +704,14 @@ const askDelete = (c) =>
 // and restarts a running sink, which ends its captures in progress. The settings
 // are read again afterwards, also when the revoke reports an error (the token may
 // have changed before the sink failed to start again): Show and Copy must give the
-// new token, which a browser set up by hand needs.
+// new token, which a browser set up by hand needs. A program of the API never had
+// the token: only its pairing and its connections end.
 const askRevoke = (a) =>
   ask({
     heading: "revokeQ",
     ok: "revoke",
     text: () =>
-      `${t("revokeText", { name: profileLabel(a) })}${state.snap?.sink.state === "running" ? ` ${t("revokeRunning")}` : ""}`,
+      isProgram(a) ? t("revokeProgramText", { name: profileLabel(a) }) : `${t("revokeText", { name: profileLabel(a) })}${state.snap?.sink.state === "running" ? ` ${t("revokeRunning")}` : ""}`,
     action: () =>
       run(t("revoke"), async () => {
         try {
