@@ -261,6 +261,12 @@ impl Server {
     }
 }
 
+/// Whether a capture belongs to a tab by its title: the capture's title starts with the tab's. A tab without a title
+/// names nothing, so it matches only a capture that has none either, not every capture of its site.
+fn same_title(capture: &str, tab: &str) -> bool {
+    capture.starts_with(tab) && (!tab.is_empty() || capture.is_empty())
+}
+
 /// A connection's place (or its share among the unproven); freed when dropped.
 struct Slot<'a>(&'a AtomicUsize);
 
@@ -578,7 +584,7 @@ impl Shared {
                 let running: Vec<&CaptureInfo> = captures
                     .iter()
                     .filter(|x| t.tapping && x.live && x.host == t.host)
-                    .filter(|x| x.title.trim().starts_with(title.trim()))
+                    .filter(|x| same_title(x.title.trim(), title.trim()))
                     .collect();
                 let mut found: Vec<String> = Vec::new();
                 for codec in running
@@ -1190,6 +1196,17 @@ mod tests {
         let session = &got["result"]["sessions"][0];
         assert_eq!(session["captures"], json!([id]));
         assert_eq!(session["codecs"], json!(["avc1.0"]));
+
+        // A tab without a title is not the owner of every capture of its site.
+        let mut nameless = tab(1, false, SourceState::Unknown);
+        nameless.tapping = true;
+        nameless.title = "  ".into();
+        hub(&st).tabs(conn, vec![nameless]);
+        std::thread::sleep(LIST_AGE);
+        let got = c.ask(json!({ "t": "sessions" })).unwrap();
+        let session = &got["result"]["sessions"][0];
+        assert_eq!(session["captures"], json!([]), "{session}");
+        assert_eq!(session["codecs"], json!([]), "{session}");
         st.shutdown();
         fs::remove_dir_all(&dir).unwrap();
     }
