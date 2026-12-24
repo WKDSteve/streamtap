@@ -167,6 +167,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tabId = sender.tab && sender.tab.id;
   if (typeof tabId !== "number") return false;
   const t = tabState(tabId, sender.tab.url);
+  t.incognito = sender.tab.incognito === true;
   if (typeof sender.tab.title === "string") t.title = sender.tab.title.slice(0, 300);
 
   if (msg.kind !== "vc-event" || !msg.event || typeof msg.event !== "object") return false;
@@ -282,7 +283,7 @@ else npInit({
   mediaTabs: () =>
     [...tabs]
       .filter(([, t]) => t.ms.size > 0)
-      .map(([id, t]) => ({ id, url: t.url, title: t.title, drm: t.drm.length > 0, frames: [...t.ms.values()].map((m) => m.frameUrl) })),
+      .map(([id, t]) => ({ id, url: t.url, title: t.title, drm: t.drm.length > 0, incognito: t.incognito === true, frames: [...t.ms.values()].map((m) => m.frameUrl) })),
   judge: async (tab) => spJudgeTab(tab.url, tab.frames, spSettings(await chrome.storage.local.get(SP_STORAGE_KEYS))),
   sources: () => spOverview(null),
   storeSources: (set) => spStore(set),

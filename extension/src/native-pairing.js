@@ -42,7 +42,7 @@ const NP_RETRY_ALARM = "streamtap-np-retry";
 const NP_PAIRINGS = ["pending", "approved", "denied", "revoked"];
 
 const np = {
-  // { mediaTabs(): [{ id, url, title, drm, frames }], judge(tab): Promise<{ group, state }>,
+  // { mediaTabs(): [{ id, url, title, drm, incognito, frames }], judge(tab): Promise<{ group, state }>,
   //   sources(): Promise<overview>, storeSources(set): Promise<boolean> }
   deps: null,
   sourcesAsked: false, // the app of this connection knows the source policy
@@ -179,7 +179,7 @@ const npNotifyTab = (tabId, on) => {
 // playing has appended its init segment, and a capture without it is useless.
 const npSetTap = async (tabId, on) => {
   if (!Number.isInteger(tabId) || tabId <= 0 || typeof on !== "boolean") return false;
-  const media = on ? np.deps.mediaTabs().find((t) => t.id === tabId) : null;
+  const media = on ? npListedTabs().find((t) => t.id === tabId) : null;
   const origin = media ? npOriginOf(media.url) : "";
   if (on && !origin) return false;
   if (on === np.selected.has(tabId)) return true;
@@ -272,9 +272,13 @@ const npActiveIds = async () => {
 
 const npJudge = async (tab) => (np.deps.judge ? np.deps.judge(tab) : null);
 
+// The tabs the app may know of. A tab of a private window is none of them: neither its title, its host nor its favicon
+// leaves the browser this way, and the app cannot choose it (npSetTap).
+const npListedTabs = () => np.deps.mediaTabs().filter((t) => t.incognito !== true);
+
 const npTabList = async () => {
   const active = await npActiveIds();
-  const media = np.deps.mediaTabs().slice(0, NP_MAX_TABS);
+  const media = npListedTabs().slice(0, NP_MAX_TABS);
   const out = [];
   for (const t of media) {
     const host = npHostOf(t.url);

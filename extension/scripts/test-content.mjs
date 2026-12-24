@@ -228,12 +228,12 @@ vm.runInThisContext(contentSrc, { filename: "content.js" }); // a second frame, 
 }
 
 // --- the service worker's registry (background.js) -------------------------------
-const bg = { listener: null, badges: [] };
+const bg = { listener: null, badges: [], deps: null };
 const bgCtx = vm.createContext({
   console,
   importScripts: () => {},
   // native-pairing.js is not loaded here (test-pairing.mjs covers it): inert stand-ins.
-  npInit: () => {},
+  npInit: (deps) => (bg.deps = deps),
   npScheduleSend: () => {},
   npTabClosed: () => {},
   npStatus: () => ({}),
@@ -254,6 +254,16 @@ const bgCtx = vm.createContext({
 });
 vm.runInContext(readFileSync(join(here, "..", "src", "background.js"), "utf8"), bgCtx, { filename: "background.js" });
 const toBg = (event, url, tabId) => bg.listener({ kind: "vc-event", event }, { tab: { id: tabId, url }, url }, () => {});
+{
+  // The browser says which window a tab is in; the pairing leaves the private ones out (test-pairing.mjs).
+  const url = "https://a.test/watch";
+  for (const [id, incognito] of [[21, true], [22, false], [23, undefined]]) {
+    bg.listener({ kind: "vc-event", event: { type: "mediasource", msId: 1 } }, { tab: { id, url, incognito }, url }, () => {});
+  }
+  const flags = bg.deps.mediaTabs().map((t) => `${t.id}:${t.incognito}`).join();
+  check(flags === "21:true,22:false,23:false", `registry: a tab of a private window is marked (got ${flags})`);
+  for (const id of [21, 22, 23]) bg.listener({ kind: "vc-clear", tabId: id }, {}, () => {});
+}
 const sbOf = (tabId, frameUrl, msId, sbId) =>
   vm.runInContext(`tabs.get(${tabId})`, bgCtx).ms.get(`${frameUrl}#${msId}`).sb.get(sbId);
 {

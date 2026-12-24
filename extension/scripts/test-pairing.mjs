@@ -220,6 +220,33 @@ const tabsSent = (w) => w.port().sent.filter((m) => m.t === "tabs");
   check(!w.logs.some((l) => JSON.stringify(l).includes(SECRET)), "the token is never logged");
 }
 
+// --- private windows ----------------------------------------------------------------
+{
+  const w = makeWorld({
+    active: [5, 6],
+    media: [
+      { id: 5, url: "https://private.example/watch", title: "Hidden title", drm: false, incognito: true },
+      { id: 6, url: "https://open.example/watch", title: "Open title", drm: false, incognito: false },
+    ],
+  });
+  w.start();
+  await flush();
+  await approve(w);
+  await w.fire();
+  const ids = () => (tabsSent(w).at(-1)?.tabs ?? []).map((t) => t.id).join();
+  check(ids() === "6", `a tab of a private window is not in the list (got ${ids()})`);
+  check(w.faviconCalls === 1, `its favicon is not even fetched (got ${w.faviconCalls} calls)`);
+  w.port().emit({ v: 1, t: "tap", tab: 5, on: true });
+  await flush();
+  await w.fire();
+  check(w.reloads.length === 0 && !w.run("np.selected.has(5)"), "the app cannot choose it either");
+  w.port().emit({ v: 1, t: "tap", tab: 6, on: true });
+  await flush();
+  check(w.reloads.join() === "6", "a tab of a normal window is chosen as before");
+  const said = JSON.stringify([w.port().sent, w.logs, w.session.data, w.local.data]);
+  check(!/Hidden title|private\.example/.test(said), "its title and host are nowhere: not sent, logged or stored");
+}
+
 // --- the tab list -----------------------------------------------------------------
 {
   const w = makeWorld({
