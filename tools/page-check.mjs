@@ -15,7 +15,7 @@
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { bridge } from "./bridge-stub.mjs";
 import { chromeStub } from "./chrome-stub.mjs";
 
@@ -211,6 +211,37 @@ try {
       .map(([n, r]) => `${n.id || n.textContent.trim().slice(0, 20)} ${Math.round(r.width)}x${Math.round(r.height)}`)
   );
   check("app: targets of 24 px", tinyTargets.length === 0, tinyTargets.join(", "));
+  // The narrowest window the app allows, in both languages and with both labels of the start button: every button of the
+  // header is whole, and the page does not scroll sideways.
+  const app_window = JSON.parse(readFileSync(join(here, "..", "desktop", "crates", "streamtap-app", "tauri.conf.json"), "utf8")).app.windows[0];
+  await page.setViewportSize({ width: app_window.minWidth, height: app_window.minHeight });
+  for (const lang of ["en", "de"]) {
+    for (const sink of ["stopped", "running"]) {
+      const header = await page.evaluate(([language, sinkState]) => {
+        const kept = { language: state.prefs.language, sink: state.snap.sink.state };
+        const draw = (name, value) => {
+          state.prefs.language = name;
+          state.snap.sink.state = value;
+          applyPrefs();
+          state.signature = "";
+          render(state.snap);
+        };
+        draw(language, sinkState);
+        const buttons = [...document.querySelectorAll(".bar-actions button")];
+        const seen = {
+          label: document.getElementById("settings-toggle").textContent,
+          start: document.getElementById("sink-toggle").textContent,
+          count: buttons.length,
+          page: document.documentElement.scrollWidth,
+          cut: buttons.filter((n) => n.getBoundingClientRect().right > innerWidth || n.scrollWidth > n.clientWidth).map((n) => n.textContent),
+        };
+        draw(kept.language, kept.sink);
+        return seen;
+      }, [lang, sink]);
+      const spoken = header.label === (lang === "de" ? "Einstellungen" : "Settings");
+      check(`app, ${app_window.minWidth} px, ${lang}, sink ${sink}: the header fits`, spoken && header.count === 4 && header.cut.length === 0 && header.page <= app_window.minWidth, JSON.stringify(header));
+    }
+  }
   // A long error text and a long host on a narrow window: the toast and the tab list wrap inside the window.
   await page.setViewportSize({ width: 420, height: 800 });
   await page.evaluate((word) => {
