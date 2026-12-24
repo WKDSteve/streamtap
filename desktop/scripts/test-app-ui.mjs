@@ -518,6 +518,28 @@ for (const [language, access, want] of [
   check(typeof body === "string" && body.includes(want[1]), `${what}: body ${body}`);
 }
 
+// Started inside a packaged app, the browser panel says that no browser will find it and how to start it instead; the
+// package's name is text. A normal start, and an older answer without the field, show nothing.
+for (const [language, container, want] of [
+  ["en", "Claude_pzs8sxrjxfjjc", ["No browser will find this app.", "start it from the Start menu or Explorer"]],
+  ["de", "<img src=x>", ["Kein Browser wird diese App finden.", "starte es über das Startmenü oder den Explorer"]],
+  ["en", null, null],
+  ["en", undefined, null],
+]) {
+  const app = loadApp({ get_settings: () => ({ ...SETTINGS, language }), snapshot: () => ({ ...SNAPSHOT, browser: { ...SNAPSHOT.browser, container } }) });
+  await settle();
+  const box = app.byId("browser-container");
+  const what = `container ${JSON.stringify(container)} (${language})`;
+  if (!want) {
+    check(box.children.length === 0, `${what}: no warning`);
+    continue;
+  }
+  check(box.children.length === 1, `${what}: one warning, not ${box.children.length}`);
+  const [title, body] = texts(box.children[0]);
+  check(title === want[0], `${what}: title ${title}`);
+  check(typeof body === "string" && body.includes(want[1]) && body.includes(`(${container})`), `${what}: body ${body}`);
+}
+
 // The notice about an unreadable config.json ends the error text with a full stop before the next sentence:
 // config.rs gives one without, and one that already ends with a stop gets no second one.
 for (const [language, error, want] of [

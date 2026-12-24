@@ -63,6 +63,7 @@ const renderSources = (snap) => {
 
 const renderBrowser = (snap) => {
   const b = snap.browser;
+  $("browser-container").replaceChildren(...(b.container ? [notice("warn", t("containerTitle"), t("containerBody", { package: b.container }))] : []));
   const reg = $("browser-reg");
   reg.replaceChildren(
     ...b.registrations.map((r) => {
