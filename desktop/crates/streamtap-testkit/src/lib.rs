@@ -12,8 +12,16 @@
 )]
 
 pub mod api;
+pub mod lavfi;
 
 use streamtap_core::wire::{IndexRow, SegmentHeader};
+
+/// Says on the terminal that `test` did not run, past the capture of the test runner: a test that skips itself counts as
+/// passed there and its output is not shown.
+pub fn say_skipped(test: &str, why: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "SKIP {test}: {why}");
+}
 
 /// One MP4 box of `kind` around `body` (32-bit size).
 pub fn mp4_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {

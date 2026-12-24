@@ -2669,22 +2669,8 @@ fn fragments(name: &str) -> (Vec<u8>, Vec<Vec<u8>>) {
         .join("fixtures")
         .join(name);
     let bytes = fs::read(file).expect("fixture");
-    let boxes = box_starts(&bytes);
-    let moofs: Vec<usize> = boxes
-        .iter()
-        .filter(|(kind, _)| kind == b"moof")
-        .map(|(_, at)| *at)
-        .collect();
-    let end = boxes
-        .iter()
-        .find(|(kind, _)| kind == b"mfra")
-        .map_or(bytes.len(), |(_, at)| *at);
-    let ends = moofs.iter().skip(1).copied().chain([end]);
-    let media = moofs
-        .iter()
-        .zip(ends)
-        .map(|(from, to)| bytes[*from..to].to_vec());
-    (bytes[..moofs[0]].to_vec(), media.collect())
+    let cut = lavfi::Fragmented::new(&bytes);
+    (cut.init, cut.media.into_iter().map(|f| f.bytes).collect())
 }
 
 /// A capture as the sink writes it: for each `SourceBuffer` the fragments the player appended, in that order, as
@@ -2766,9 +2752,31 @@ fn have_ffmpeg(test: &str) -> bool {
         "ffmpeg is not in PATH"
     );
     if !found {
-        println!("SKIP {test}: ffmpeg is not in PATH");
+        say_skipped(test, "ffmpeg is not in PATH");
     }
     found
+}
+
+/// Another program holds the file for a moment: here a folder in the place of the new file, which fails the write on
+/// every system. The pause is the test's, so it says when that ends and how often it was waited.
+#[test]
+fn a_session_file_that_is_held_is_tried_again_and_then_written_in_place() {
+    for (free_after, pauses) in [(1, 1), (4, 4), (99, 4)] {
+        let dir = temp_dir("held");
+        fs::write(dir.join("session.json"), "old, and longer").expect("old");
+        let held = dir.join("session.json.tmp");
+        fs::create_dir(&held).expect("held");
+        let mut waited = 0;
+        replace_session_file_with(&dir, b"new", || {
+            waited += 1;
+            if waited == free_after {
+                fs::remove_dir(&held).expect("freed");
+            }
+        })
+        .expect("written");
+        assert_eq!(waited, pauses, "freed after {free_after}");
+        assert_eq!(fs::read(dir.join("session.json")).expect("file"), b"new");
+    }
 }
 
 /// The files of a capture that are not the sink's own record of it.

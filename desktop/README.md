@@ -452,7 +452,16 @@ budgets,
 ordering, shifting, overlap, input checks, alignment arguments, printable
 output).
 
-`scripts/test-sink.mjs` splits a fragmented MP4 into init + `moof`/`mdat`
+With `ffmpeg` in PATH, `cargo test -p streamtap-sink lavfi` makes a short
+recording with ffmpeg's test sources, appends it to a running sink fragment
+by fragment and compares the captured bytes and the pictures of the muxed
+file; without `ffmpeg` it says `SKIP`.
+
+`scripts/test-sink.mjs` does the first half by hand and stays for two uses:
+a file of your own, also held open (`--hold`) to watch the app show it live,
+and `scripts/test-sink-live.mjs`, which the Windows job of the CI runs with a
+checked-in recording because it has no `ffmpeg`. It
+splits a fragmented MP4 into init + `moof`/`mdat`
 segments and streams them like the extension would, including one duplicate
 init and one duplicate media segment:
 

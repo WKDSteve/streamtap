@@ -89,30 +89,40 @@ impl Timed {
 
     /// A message that does work came in: `hello` is over, the idle time starts anew.
     pub(crate) fn worked(&mut self) {
+        self.worked_at(Instant::now());
+    }
+
+    fn worked_at(&mut self, now: Instant) {
         self.deadline = None;
-        self.idle_until = Some(Instant::now() + self.idle);
+        self.idle_until = Some(now + self.idle);
     }
 
     pub(crate) fn arm(&self) -> io::Result<()> {
+        let wait = self.wait_at(Instant::now())?;
+        self.inner.set_read_timeout(Some(wait))
+    }
+
+    /// How long a read that begins at `now` may wait; an error when the time is up. The clock is an argument, so the
+    /// tests of the limits wait for none of them.
+    fn wait_at(&self, now: Instant) -> io::Result<Duration> {
         let until = match (self.deadline.or(self.idle_until), self.end_at) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
         let Some(until) = until else {
-            return self.inner.set_read_timeout(Some(self.idle));
+            return Ok(self.idle);
         };
-        let left = until.saturating_duration_since(Instant::now());
+        let left = until.saturating_duration_since(now);
         if left.is_zero() {
             return Err(io::ErrorKind::TimedOut.into());
         }
         // Waiting for `hello`, the read wakes up to see whether it was pushed out: closing the
         // socket from the accept loop does not end a blocked read on every system.
-        let wait = if self.deadline.is_some() {
+        Ok(if self.deadline.is_some() {
             left.min(WAITING_POLL)
         } else {
             left
-        };
-        self.inner.set_read_timeout(Some(wait))
+        })
     }
 }
 
@@ -780,4 +790,97 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         return false;
     }
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HELLO: Duration = Duration::from_secs(10);
+    const IDLE: Duration = Duration::from_hours(1);
+
+    /// A connection accepted at the returned moment.
+    fn accepted() -> (Timed, Instant) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let client = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+        let limits = Limits {
+            hello: HELLO,
+            idle: IDLE,
+            max_connections: 1,
+        };
+        let start = Instant::now();
+        let timed = Timed::new(
+            client,
+            start + limits.hello,
+            limits,
+            Arc::new(AtomicBool::new(false)),
+        );
+        (timed, start)
+    }
+
+    fn is_over(timed: &Timed, now: Instant) -> bool {
+        match timed.wait_at(now) {
+            Ok(wait) => {
+                assert!(
+                    !wait.is_zero(),
+                    "a read timeout of zero is refused by the system"
+                );
+                false
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+                true
+            }
+        }
+    }
+
+    /// However many reads there were before: a client that trickles bytes gets no new time with each of them.
+    #[test]
+    fn the_time_to_hello_is_one_limit_over_all_reads() {
+        let (timed, start) = accepted();
+        for ms in (0..10_000).step_by(300) {
+            let now = start + Duration::from_millis(ms);
+            let left = HELLO
+                .checked_sub(Duration::from_millis(ms))
+                .expect("in time");
+            assert_eq!(timed.wait_at(now).expect("in time"), left.min(WAITING_POLL));
+        }
+        assert_eq!(
+            timed
+                .wait_at(start + Duration::from_millis(9_999))
+                .expect("in time"),
+            Duration::from_millis(1),
+            "the last read does not wait past the limit"
+        );
+        assert!(is_over(&timed, start + HELLO));
+    }
+
+    #[test]
+    fn after_hello_only_messages_that_work_put_off_the_idle_end() {
+        let (mut timed, start) = accepted();
+        let hello = start + Duration::from_secs(9);
+        timed.worked_at(hello);
+        assert!(
+            !is_over(&timed, start + HELLO),
+            "the limit of hello is gone"
+        );
+        // Reads that bring no work (pings) only use up what is left.
+        let later = hello + Duration::from_mins(50);
+        assert_eq!(timed.wait_at(later).expect("open"), Duration::from_mins(10));
+        assert!(is_over(&timed, hello + IDLE));
+        timed.worked_at(later);
+        assert!(!is_over(&timed, hello + IDLE), "a segment starts it anew");
+        assert!(is_over(&timed, later + IDLE));
+    }
+
+    #[test]
+    fn a_connection_ends_at_its_own_limit_whatever_it_does() {
+        let (mut timed, start) = accepted();
+        let end = start + Duration::from_secs(100);
+        let before = start + Duration::from_secs(99);
+        timed.end_at = Some(end);
+        timed.worked_at(before);
+        assert_eq!(timed.wait_at(before).expect("open"), Duration::from_secs(1));
+        assert!(is_over(&timed, end));
+    }
 }

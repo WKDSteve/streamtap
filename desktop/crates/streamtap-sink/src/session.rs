@@ -349,8 +349,18 @@ pub(crate) fn write_session_file(dir: &Path, bytes: &[u8]) -> io::Result<()> {
 /// in-place write, which is not atomic but is better than a capture that
 /// stays `open` for as long as the sink runs.
 pub(crate) fn replace_session_file(dir: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_session_file_with(dir, bytes, || {
+        std::thread::sleep(Duration::from_millis(20));
+    })
+}
+
+/// `pause` is what lies between two attempts.
+pub(crate) fn replace_session_file_with(
+    dir: &Path,
+    bytes: &[u8],
+    mut pause: impl FnMut(),
+) -> io::Result<()> {
     const ATTEMPTS: u32 = 5;
-    const PAUSE: Duration = Duration::from_millis(20);
     let mut last = None;
     for attempt in 0..ATTEMPTS {
         match write_session_file(dir, bytes) {
@@ -358,7 +368,7 @@ pub(crate) fn replace_session_file(dir: &Path, bytes: &[u8]) -> io::Result<()> {
             Err(e) => last = Some(e),
         }
         if attempt + 1 < ATTEMPTS {
-            std::thread::sleep(PAUSE);
+            pause();
         }
     }
     let _ = fs::remove_file(dir.join("session.json.tmp"));

@@ -267,10 +267,11 @@ jobs:
       # The muxer of the target "a video on this device" on real fMP4 fixtures (checked with ffprobe/ffmpeg).
       - run: node extension/scripts/test-fmp4-mux.mjs
       # The sink's mux over a change of quality, with this job's ffmpeg (the Windows job has none): the joined file
-      # holds every picture of both qualities, none encoded again.
+      # holds every picture of both qualities, none encoded again. `lavfi`: a recording made here goes through the
+      # running sink and its mux.
       - name: mux over a change of quality
         working-directory: desktop
-        run: cargo test -p streamtap-sink --locked join
+        run: cargo test -p streamtap-sink --locked -- join lavfi
         env:
           STREAMTAP_FFMPEG_TESTS: "1"
       # Baseline guard: no feature of Baseline 2023 that Chrome got only in 117-120 without detection or polyfill.

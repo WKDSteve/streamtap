@@ -12,6 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use streamtap_testkit::{lavfi, say_skipped};
+
 const TOKEN: &str = "tok-test-123";
 const ORIGIN: &str = "http://test.invalid";
 
@@ -428,23 +430,16 @@ fn the_connection_after_the_limit_is_refused() {
     assert!(again.handshake(), "a freed place can be taken");
 }
 
+/// How the limits count is tested without waiting in `src/serve.rs`; here, that a hello ends its own.
 #[test]
-fn a_quiet_session_after_hello_is_kept_until_the_idle_timeout() {
-    let sink = Sink::start(
-        "idle",
-        &["--hello-timeout-secs", "1", "--idle-timeout-secs", "4"],
-    );
+fn a_quiet_session_after_hello_outlives_the_hello_timeout() {
+    let sink = Sink::start("idle", &["--hello-timeout-secs", "1"]);
     let mut c = sink.connect();
     assert!(c.handshake());
     c.hello(TOKEN);
-    // Well past the hello deadline: that clock no longer runs.
     assert!(
-        !c.closed_within(Duration::from_millis(2500)),
+        !c.closed_within(Duration::from_millis(1500)),
         "closed by the hello deadline"
-    );
-    assert!(
-        c.closed_within(Duration::from_secs(8)),
-        "the idle timeout must end it"
     );
 }
 
@@ -452,7 +447,7 @@ fn a_quiet_session_after_hello_is_kept_until_the_idle_timeout() {
 fn a_stream_of_pings_does_not_keep_an_idle_session_open() {
     let sink = Sink::start(
         "pings",
-        &["--hello-timeout-secs", "5", "--idle-timeout-secs", "2"],
+        &["--hello-timeout-secs", "60", "--idle-timeout-secs", "2"],
     );
     let mut c = sink.connect();
     assert!(c.handshake());
@@ -541,4 +536,113 @@ fn files_stay_inside_the_capture_folder() {
     let outside: &Path = sink.out.parent().unwrap();
     assert!(!outside.join("escape").exists());
     assert!(!outside.parent().unwrap().join("escape").exists());
+}
+
+fn ffmpeg(args: &[impl AsRef<std::ffi::OsStr>]) -> Vec<u8> {
+    let out = Command::new("ffmpeg")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run ffmpeg");
+    assert!(
+        out.status.success(),
+        "ffmpeg: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+/// One hash over every picture of `file` as it is decoded.
+fn pictures(file: &Path) -> String {
+    let file = file.to_str().expect("a path of a test");
+    let args = ["-v", "error", "-i", file, "-map", "0:v"];
+    let out = ffmpeg(&[&args[..], &["-fps_mode", "passthrough", "-f", "md5", "-"]].concat());
+    String::from_utf8(out).expect("text")
+}
+
+/// A real recording through the real sink: ffmpeg makes it, a client appends it fragment by fragment, with the init and
+/// a fragment sent twice as after a seek, and `mux` makes a file of it with every picture. CI sets
+/// `STREAMTAP_FFMPEG_TESTS=1`: there ffmpeg must be found.
+#[test]
+fn a_lavfi_recording_is_captured_byte_for_byte_and_muxed() {
+    let found = Command::new("ffmpeg")
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !found {
+        assert!(
+            std::env::var_os("STREAMTAP_FFMPEG_TESTS").is_none(),
+            "ffmpeg is not in PATH"
+        );
+        say_skipped(
+            "a_lavfi_recording_is_captured_byte_for_byte_and_muxed",
+            "ffmpeg is not in PATH",
+        );
+        return;
+    }
+    let file = ffmpeg(&lavfi::args(3));
+    let recording = lavfi::Fragmented::new(&file);
+    assert_eq!(recording.media.len(), 3, "a fragment a second");
+
+    let sink = Sink::start("lavfi", &[]);
+    let mut c = sink.connect();
+    assert!(c.handshake());
+    c.hello(TOKEN);
+    let mut seq = 0;
+    let mut append = |tfdt: Option<u64>, bytes: &[u8]| {
+        seq += 1;
+        let header = serde_json::json!({
+            "type": "segment", "sb": 1, "seq": seq, "mime": "video/mp4", "kind": "mp4",
+            "isInit": tfdt.is_none(), "tfdt": tfdt,
+        });
+        c.message(&header.to_string(), bytes);
+    };
+    append(None, &recording.init);
+    for f in &recording.media {
+        append(Some(f.tfdt), &f.bytes);
+    }
+    append(None, &recording.init);
+    append(Some(recording.media[1].tfdt), &recording.media[1].bytes);
+    drop(c);
+
+    let until = Instant::now() + Duration::from_secs(20);
+    let capture = loop {
+        let ended = sink.written().into_iter().find(|name| {
+            std::fs::read_to_string(sink.out.join(name).join("session.json"))
+                .is_ok_and(|text| text.contains("\"ended\""))
+        });
+        if let Some(name) = ended {
+            break sink.out.join(name);
+        }
+        assert!(Instant::now() < until, "the capture did not end");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut want = recording.init.clone();
+    for f in &recording.media {
+        want.extend_from_slice(&f.bytes);
+    }
+    let got = std::fs::read(capture.join("sb1.p0.bin")).expect("the part");
+    assert!(
+        got == want,
+        "{} bytes captured, {} appended without the repeated ones",
+        got.len(),
+        want.len()
+    );
+
+    let muxed = Command::new(env!("CARGO_BIN_EXE_streamtap-sink"))
+        .arg("mux")
+        .arg(&capture)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run mux");
+    assert!(
+        muxed.status.success(),
+        "mux: {}",
+        String::from_utf8_lossy(&muxed.stderr)
+    );
+    let original = sink.out.join("original.mp4");
+    std::fs::write(&original, &file).expect("the original");
+    assert_eq!(pictures(&capture.join("out.mp4")), pictures(&original));
 }
