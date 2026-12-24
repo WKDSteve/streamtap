@@ -311,6 +311,8 @@ jobs:
       - run: pnpm --dir tools/page-check install --frozen-lockfile
       - name: The CSS stays within the browser targets (Biome useBaseline)
         run: pnpm --dir tools/page-check lint:css
+      - name: No new legacy web pattern (modern-web-guidance, lint/legacy-scan.baseline.json)
+        run: pnpm --dir tools/page-check lint:legacy
       - run: node tools/page-check.mjs tools/page-check/node_modules
       # action-setup-vim unpacks the Neovim zip with `unzip -q <file>`, which the Windows image no longer has
       # (rhysd/action-setup-vim#84): an unzip.cmd on PATH hands it to the tar.exe of Windows, which unpacks zip

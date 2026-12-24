@@ -5,12 +5,14 @@
   "description": "What tools/page-check.mjs needs. streamtap itself has no Node dependency: nothing it builds or ships reads this folder.",
   "packageManager": "pnpm@10.29.2",
   "scripts": {
-    "lint:css": "node --test lint/baseline.check.mjs"
+    "lint:css": "node --test lint/baseline.check.mjs",
+    "lint:legacy": "node lint/legacy-gate.mjs && node --test lint/legacy-gate.check.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.0",
     "@biomejs/biome": "2.6.10",
     "@playwright/test": "1.64.1",
+    "modern-web-guidance": "1.0.0",
     "playwright-core": "1.64.1"
   }
 }
