@@ -921,7 +921,10 @@ the one next to the running app (the checkout's, after an install) count as
   one, inherits its container, and its HKCU key, manifest and `bridge.json`
   then exist only inside that package (`%LOCALAPPDATA%\Packages\<package>\LocalCache`,
   private registry hive). The app shows "registered", but the browser finds no
-  host and never starts it (popup: "the connector is not registered").
+  host and never starts it (popup: "the connector is not registered"). The app
+  notices such a start (`src/container.rs`: a marker file in `%APPDATA%` that
+  turns up in the store of a package) and says so in *Connect browser*, with the
+  package's name.
 
 Pairing: the extension connects and says hello (a random instance id it keeps per
 browser profile, the browser it believes it is, its version). The app shows

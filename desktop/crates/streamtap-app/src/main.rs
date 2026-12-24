@@ -11,6 +11,7 @@ mod captures;
 mod check_start;
 mod config;
 mod config_access;
+mod container;
 mod hub;
 mod install;
 mod jobs;
@@ -81,6 +82,8 @@ struct Inner {
     bridge: Option<hub::Server>,
     /// Why the bridge could not be opened.
     bridge_error: Option<String>,
+    /// The packaged app whose container this one runs in, looked up at start (`container`).
+    container: Option<String>,
     /// The capture API for other programs (`docs/API.md`).
     api: Option<api::Server>,
 }
@@ -130,6 +133,7 @@ impl Inner {
             hub,
             bridge: None,
             bridge_error: None,
+            container: None,
             api: None,
             config_error,
             config_access: None,
@@ -220,6 +224,8 @@ struct Registration {
 struct BrowserSnapshot {
     host_path: Option<String>,
     bridge_error: Option<String>,
+    /// The packaged app that keeps the registration and the bridge to itself; none on a normal start.
+    container: Option<String>,
     registrations: Vec<Registration>,
     link: HubView,
 }
@@ -248,6 +254,7 @@ fn browser_snapshot(g: &Inner) -> BrowserSnapshot {
     BrowserSnapshot {
         host_path: host.map(|p| p.display().to_string()),
         bridge_error: g.bridge_error.clone(),
+        container: g.container.clone(),
         registrations,
         link: g.hub.view(),
     }
@@ -812,6 +819,7 @@ fn main() -> ExitCode {
             };
             let mut inner = Inner::new(settings, config_path, config_error);
             inner.check_config_access();
+            inner.container = container::package();
             match hub::Server::start(&inner.hub, &inner.config_dir) {
                 Ok(server) => inner.bridge = Some(server),
                 Err(e) => inner.bridge_error = Some(e),
