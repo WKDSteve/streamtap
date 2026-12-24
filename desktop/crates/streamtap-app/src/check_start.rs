@@ -15,12 +15,20 @@ use std::path::PathBuf;
 
 use appkit_core::check_start::{Check, Report};
 
-/// What the page loads first (`ui/index.html`): without these the window would be blank.
-pub(crate) const ASSETS: [&str; 5] = [
+/// The page (`ui/index.html`) and what it loads, in its order: without these the window would be blank. The scripts
+/// share their names, so `app.js`, which draws and starts, comes last.
+pub(crate) const ASSETS: [&str; 12] = [
     "index.html",
     "palette.css",
     "style.css",
     "i18n.js",
+    "base.js",
+    "prefs.js",
+    "captures.js",
+    "settings.js",
+    "browser.js",
+    "phones.js",
+    "confirm.js",
     "app.js",
 ];
 
@@ -105,10 +113,34 @@ mod tests {
         for name in ASSETS {
             assert!(page.join(name).is_file(), "{name} is not in ui/");
         }
+    }
+
+    #[test]
+    fn it_asks_for_what_the_page_loads_in_the_same_order() {
+        let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
         let index = std::fs::read_to_string(page.join("index.html")).unwrap();
-        for name in &ASSETS[1..] {
-            assert!(index.contains(name), "index.html does not load {name}");
-        }
+        let loaded: Vec<&str> = index
+            .lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                line.strip_prefix("<link rel=\"stylesheet\" href=\"")
+                    .or_else(|| line.strip_prefix("<script src=\""))?
+                    .split('"')
+                    .next()
+            })
+            .collect();
+        assert_eq!(loaded, ASSETS[1..]);
+        // A style or script beside them that the page does not load is a forgotten line in index.html.
+        let mut files: Vec<String> = std::fs::read_dir(&page)
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|f| f.extension().is_some_and(|e| e == "js" || e == "css"))
+            .map(|f| f.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        files.sort();
+        let mut known = loaded;
+        known.sort_unstable();
+        assert_eq!(files, known);
     }
 
     #[test]

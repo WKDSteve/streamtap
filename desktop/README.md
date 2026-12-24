@@ -995,9 +995,9 @@ and that `live` ends with the connection; the other kills an owner process and
 checks that its job-tied child is gone. `cargo deny` checks the Windows target
 graph only (`targets` in `deny.toml`). `node desktop/scripts/test-app-ui.mjs`
 checks the UI without a webview: both language tables have the same keys and
-placeholders, every key `index.html` and `app.js` use exists, and both themes
+placeholders, every key `index.html` and its scripts use exists, and both themes
 in `style.css` keep WCAG contrast (4.5:1 for text, 3:1 for focus ring and
-status dot) for every colour pair the UI uses; then it runs `app.js` against a
+status dot) for every colour pair the UI uses; then it runs the scripts against a
 fake DOM and fake commands and checks that after a revoke (also one that fails
 after the token changed) the token field and *Copy* give the new token, and
 that the Settings panel shows the translated `config.json` access warning (or

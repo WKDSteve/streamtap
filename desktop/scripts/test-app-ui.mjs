@@ -1,8 +1,8 @@
 // Checks the desktop app's UI without a webview: the i18n tables (same keys and
 // placeholders in English and German, t() and the language choice), that every key
-// index.html and app.js use exists, and that both themes in style.css keep readable
+// index.html and its scripts use exists, and that both themes in style.css keep readable
 // contrast (WCAG ratios) for every text and control colour pair the UI uses. Then
-// app.js runs against a fake DOM and fake commands (the revoke flow, the source policy, the config warning, the phones panel).
+// the scripts run against a fake DOM and fake commands (the revoke flow, the source policy, the config warning, the phones panel).
 //
 //   node desktop/scripts/test-app-ui.mjs
 
@@ -94,14 +94,18 @@ for (const m of html.matchAll(/data-i18n(?:-aria-label|-title)?="([^"]+)"/g)) ch
 // Text size is in rem, so the user's font size preference reaches it; a field with a folder or a name has no autocorrect.
 check(!/font(?:-size)?:\s*\d+(?:\.\d+)?px/.test(read("style.css")), "style.css sets no font size in px");
 check(["dir", "tailnet"].every((id) => new RegExp(`id="${id}"[^>]*autocorrect="off"`).test(html)), "the folder and tailnet fields have autocorrect off");
-const app = read("app.js");
-for (const m of app.matchAll(/\bt\(\s*"([^"]+)"/g)) check(m[1] in en, `app.js uses unknown key ${m[1]}`);
+// The scripts of the page in the order index.html loads them; `app` is the text of all but the string tables.
+const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
+check(scripts[0] === "i18n.js" && scripts.at(-1) === "app.js", "index.html loads i18n.js first and app.js last");
+const app = scripts.slice(1).map(read).join("\n");
+for (const name of scripts.slice(1)) check(/^"use strict";$/m.test(read(name)), `${name} is in strict mode`);
+for (const m of app.matchAll(/\bt\(\s*"([^"]+)"/g)) check(m[1] in en, `the page uses unknown key ${m[1]}`);
 // The confirm dialog's heading and button keys (ask({ heading: "...", ok: "..." })).
 const askKeys = [...app.matchAll(/\b(?:heading|ok):\s*"([^"]+)"/g)];
 check(askKeys.length >= 4, "confirm dialog keys found");
-for (const m of askKeys) check(m[1] in en, `app.js uses unknown key ${m[1]}`);
+for (const m of askKeys) check(m[1] in en, `the page uses unknown key ${m[1]}`);
 for (const m of app.matchAll(/\?\s*"(\w+)"\s*:\s*"(\w+)"\s*,\s*\{/g)) {
-  check(m[1] in en && m[2] in en, `app.js uses unknown key ${m[1]} or ${m[2]}`);
+  check(m[1] in en && m[2] in en, `the page uses unknown key ${m[1]} or ${m[2]}`);
 }
 const regKeys = app.match(/const REG_KEYS = \{([^}]*)\}/);
 check(regKeys, "REG_KEYS found");
@@ -205,9 +209,9 @@ for (const [name, theme] of [["light", light], ["dark", darkMedia]]) {
   }
 }
 
-// ---- app.js against a fake DOM and fake commands --------------------------
+// ---- the page against a fake DOM and fake commands ------------------------
 
-// Just enough DOM for app.js: elements by id (made on first use), created elements,
+// Just enough DOM for the scripts: elements by id (made on first use), created elements,
 // listeners that the test fires by hand. Nothing is laid out or rendered.
 class FakeEl {
   constructor(id = "") {
@@ -276,7 +280,7 @@ const SNAPSHOT = {
   },
 };
 
-// Loads app.js with `commands` as the app's Tauri commands; returns the element
+// Loads the scripts with `commands` as the app's Tauri commands; returns the element
 // lookup, what was copied to the clipboard and a way to run code inside the page.
 const loadApp = (commands, visibility = "visible") => {
   const intervals = new Map(); // id -> { fn, ms, live }
@@ -324,8 +328,7 @@ const loadApp = (commands, visibility = "visible") => {
     setTimeout: () => 0,
     clearTimeout: () => {},
   });
-  vm.runInContext(read("i18n.js"), context);
-  vm.runInContext(read("app.js"), context);
+  for (const name of scripts) vm.runInContext(read(name), context, { filename: name });
   return {
     byId,
     copied,

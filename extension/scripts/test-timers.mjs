@@ -63,11 +63,13 @@ for (const file of files) {
 check(total >= 10, `the scan finds the timers of the shipped code (${total})`);
 
 // The page of the app polls only while it is visible.
-const app = readFileSync(join(repo, "desktop", "crates", "streamtap-app", "ui", "app.js"), "utf8");
-check(/visibilitychange/.test(app) && /clearInterval/.test(app), "app.js: the poll stops when the window is hidden (visibilitychange, clearInterval)");
+const ui = join(repo, "desktop", "crates", "streamtap-app", "ui");
+const scripts = [...readFileSync(join(ui, "index.html"), "utf8").matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
+const app = scripts.map((name) => readFileSync(join(ui, name), "utf8")).join("\n");
+check(/visibilitychange/.test(app) && /clearInterval/.test(app), "the app's page: the poll stops when the window is hidden (visibilitychange, clearInterval)");
 
 // The poll of the app says why it asks every 2 s.
-check(/\/\/[^\n]*\n(?:\/\/[^\n]*\n)*const POLL_MS = /.test(app), "app.js: POLL_MS has a comment that says why it is that long");
+check(/\/\/[^\n]*\n(?:\/\/[^\n]*\n)*const POLL_MS = /.test(app), "the app's page: POLL_MS has a comment that says why it is that long");
 
 console.log(failures.length ? `FAILED: ${failures.length} check(s)` : "ok: all checks passed");
 process.exit(failures.length ? 1 : 0);

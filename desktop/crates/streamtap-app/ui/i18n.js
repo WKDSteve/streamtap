@@ -1,4 +1,4 @@
-// UI strings in English and German. No dependency, no build step: app.js uses the
+// UI strings in English and German. No dependency, no build step: the page uses the
 // global I18N. Static text in index.html carries data-i18n="key" (textContent) or
 // data-i18n-aria-label / data-i18n-title (attributes); applyStatic() fills them.
 // Error texts from the Rust commands and page-provided strings (titles, URLs) are
