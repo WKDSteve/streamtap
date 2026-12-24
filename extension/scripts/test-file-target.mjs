@@ -70,11 +70,11 @@ const world = ({ downloads = true, target = "file", onChanged = false } = {}) =>
   vm.runInContext(src("fmp4-mux.js"), ctx, { filename: "fmp4-mux.js" });
   vm.runInContext(src("file-target.js"), ctx, { filename: "file-target.js" });
   vm.runInContext(src("sink-link.js"), ctx, { filename: "sink-link.js" });
-  const port = (tabId, url = "https://www.ardmediathek.de/video/x") => {
+  const port = (tabId, url = "https://www.ardmediathek.de/video/x", incognito = false) => {
     const p = {};
     connect({
       name: "vc-sink",
-      sender: { tab: { id: tabId }, frameId: 0, url },
+      sender: { tab: { id: tabId, incognito }, frameId: 0, url },
       onMessage: { addListener: (f) => (p.post = f) },
       onDisconnect: { addListener: (f) => (p.gone = f) },
       disconnect: () => {},
@@ -207,6 +207,21 @@ const until = async (cond) => {
   check(w.run("fileStatus(1)").saved[0]?.name === f.filename, "saved: the popup is told the name");
   const out = process.argv.indexOf("--write");
   if (out >= 0 && process.argv[out + 1]) writeFileSync(process.argv[out + 1], Buffer.from(await f.blob.arrayBuffer()));
+}
+// private
+{
+  const w = world();
+  // A tab of a private window: its address and title are neither in the name nor in the recording.
+  const q = w.port(77, "https://www.private.example/video/x", true);
+  q.post(seg("A", { init: true }));
+  q.post(seg("a1"));
+  await until(() => w.run("fileStatus(77)").media === 1);
+  q.gone();
+  await until(() => w.saved.length === 1);
+  const hidden = w.saved.pop();
+  check(/^streamtap-\d{8}-\d{6}-video\.streamtap$/.test(hidden.filename), `private: the file name has no host (got ${hidden.filename})`);
+  const raw = Buffer.from(await hidden.blob.arrayBuffer()).toString("latin1");
+  check(raw.includes('"url":""') && raw.includes('"title":""') && !raw.includes("private.example"), "private: the hello carries no address and no title");
 }
 
 // no-media

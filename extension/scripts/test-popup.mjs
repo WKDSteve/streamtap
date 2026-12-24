@@ -144,7 +144,7 @@ const run = async (o = {}) => {
       },
       onMessage: { addListener: (f) => env.onMessage.push(f) },
     },
-    tabs: { query: async () => [{ id: 1 }] },
+    tabs: { query: async () => [{ id: 1, incognito: o.incognito === true }] },
     storage: {
       // chrome.storage.session, where the browser has it: the draft of what is typed and not saved.
       ...(o.nosession ? {} : { session: { get: (_d, cb) => cb({ popupDraft: o.draft ?? {} }), set: (s, cb) => (env.drafts.push(structuredClone(s.popupDraft)), cb?.()) } }),
@@ -201,6 +201,18 @@ const forged = {
     },
   ],
 };
+
+// A private window: the start page says why nothing is captured, with and without a video in the tab.
+for (const state of [null, { drm: [], events: 1, frames: [1], mediaSources: [] }]) {
+  for (const [lang, words] of [["en-US", "Private window: streamtap captures nothing here."], ["de-DE", "Privates Fenster: Hier schneidet streamtap nichts mit."]]) {
+    const { ids } = await run({ state, lang, incognito: true });
+    check(ids["tab-line"].textContent === words && ids["tab-line"].className === "locked", `private window (${lang}, ${state ? "a player" : "no video"}): the start page says so (got "${ids["tab-line"].textContent}")`);
+  }
+}
+{
+  const { ids } = await run({ state: null });
+  check(ids["tab-line"].textContent.startsWith("No video seen"), "a normal window says what it said before");
+}
 
 // The details of the tab: forged values are text.
 {

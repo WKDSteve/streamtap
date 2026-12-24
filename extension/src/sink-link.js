@@ -567,10 +567,13 @@ chrome.runtime.onConnect.addListener((port) => {
       .then(async () => {
         if (msg.t === "hello") {
           // The frame URL comes from the browser, not from the page.
+          // Nothing is tapped in a private window (content.js); should such a tab get here all the same, its
+          // address and title stay here: they would end in session.json, the sink's output or a file name.
+          const named = port.sender.tab.incognito !== true;
           link.hello = {
             session: String(msg.session || "").slice(0, 64),
-            url: String(port.sender.url || "").slice(0, 2048),
-            title: String(msg.title || "").slice(0, 300),
+            url: named ? String(port.sender.url || "").slice(0, 2048) : "",
+            title: named ? String(msg.title || "").slice(0, 300) : "",
           };
           if (linkAdmit(link)) linkConnect(link);
           return;

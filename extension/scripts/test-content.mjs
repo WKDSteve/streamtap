@@ -45,6 +45,7 @@ globalThis.FileReader = class {
 const ports = [];
 const forwarded = []; // records sent to the service worker
 globalThis.chrome = {
+  extension: { inIncognitoContext: false },
   runtime: {
     id: "oggpddakdbffbjhkjmcakidgmhpgakia",
     lastError: null,
@@ -260,6 +261,9 @@ const toBg = (event, url, tabId) => bg.listener({ kind: "vc-event", event }, { t
   for (const [id, incognito] of [[21, true], [22, false], [23, undefined]]) {
     bg.listener({ kind: "vc-event", event: { type: "mediasource", msId: 1 } }, { tab: { id, url, incognito }, url }, () => {});
   }
+  let said = null;
+  const held = bg.listener({ kind: "vc-source-state" }, { tab: { id: 21, url, incognito: true }, frameId: 0, url }, (r) => (said = r));
+  check(held === false && said && said.tap === false && said.state === "private", `registry: a frame of a private window is told not to tap (got ${JSON.stringify(said)})`);
   const flags = bg.deps.mediaTabs().map((t) => `${t.id}:${t.incognito}`).join();
   check(flags === "21:true,22:false,23:false", `registry: a tab of a private window is marked (got ${flags})`);
   for (const id of [21, 22, 23]) bg.listener({ kind: "vc-clear", tabId: id }, {}, () => {});

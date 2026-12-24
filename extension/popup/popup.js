@@ -121,16 +121,19 @@ const mediaSourceBox = (m) => {
   return box;
 };
 
-// The start page gets one sentence about the tab, the details below it get everything.
+// The start page gets one sentence about the tab, the details below it get everything. In a private window it is why
+// nothing is captured there, whatever the tab plays.
+let privateTab = false;
 const render = (state) => {
   const line = $("tab-line");
   if (!state) {
-    say(line, "", t("tabNone"));
+    say(line, privateTab ? "locked" : "", t(privateTab ? "tabPrivate" : "tabNone"));
     out.replaceChildren(text("span", "muted", t("tabNone")));
     return;
   }
   const buffers = state.mediaSources.flatMap((m) => m.sourceBuffers);
-  if (state.drm.length) say(line, "locked", t("tabDrm"));
+  if (privateTab) say(line, "locked", t("tabPrivate"));
+  else if (state.drm.length) say(line, "locked", t("tabDrm"));
   else if (!buffers.length) say(line, "", t("tabNoSource"));
   else say(line, "", t("tabSummary", { buffers: buffers.length, bytes: fmtBytes(buffers.reduce((sum, s) => sum + (Number(s.bytes) || 0), 0)) }));
 
@@ -392,6 +395,7 @@ const load = async () => {
   watchDraft();
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab) return render(null);
+  privateTab = tab.incognito === true;
   chrome.runtime.sendMessage({ kind: "vc-get", tabId: tab.id }, (state) => render(state));
   $("clear").onclick = () => chrome.runtime.sendMessage({ kind: "vc-clear", tabId: tab.id }, () => render(null));
 

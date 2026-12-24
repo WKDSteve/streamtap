@@ -382,6 +382,7 @@
   // with the desktop app is in mode "selected": it taps only the tabs the app
   // switched on, which the service worker answers (vc-tap-state) and announces
   // (vc-tap). A manual setup in the popup taps every tab ("all").
+  // Nothing is ever tapped in a private window, whichever way it was asked for.
   // ---------------------------------------------------------------------------
 
   // null until chrome.storage answers: appends are held (bounded) meanwhile,
@@ -391,7 +392,10 @@
   let heldBytes = 0;
   const HELD_MARK_BYTES = 64; // what a held lost-init mark counts
 
-  const setTapping = (on) => {
+  const privateWindow = inExtension && !!(chrome.extension && chrome.extension.inIncognitoContext === true);
+
+  const setTapping = (wanted) => {
+    const on = wanted && !privateWindow;
     tapping = on;
     // Tell the hook whether to copy segment bytes at all.
     window.postMessage({ __vcCtl: 1, tap: on }, "*");
@@ -409,8 +413,11 @@
   // Whether the policy is on, from the latest read; null until the first one
   // answered (then the service worker is asked, which knows).
   let sourcePolicyOn = null;
+  // The service worker knows for certain whether the tab is in a private window and says no there; it is asked as
+  // well when this script cannot tell.
+  const windowKnown = inExtension && !!chrome.extension && typeof chrome.extension.inIncognitoContext === "boolean";
   const withPolicy = (on, answer) => {
-    if (!on || sourcePolicyOn === false) return answer(on);
+    if (!on || (sourcePolicyOn === false && windowKnown)) return answer(on);
     chrome.runtime.sendMessage({ kind: "vc-source-state" }, (r) => {
       void chrome.runtime.lastError;
       answer(!!r && r.tap === true);

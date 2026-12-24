@@ -695,6 +695,7 @@ const tabsSent = (w) => w.port().sent.filter((m) => m.t === "tabs");
     }
   };
   globalThis.chrome = {
+    extension: { inIncognitoContext: false },
     runtime: {
       id: "oggpddakdbffbjhkjmcakidgmhpgakia",
       lastError: null,
@@ -769,6 +770,37 @@ const tabsSent = (w) => w.port().sent.filter((m) => m.t === "tabs");
   await sleep(40);
   await until(() => lastTap() === true);
   check(lastTap() === true, "an older question's answer does not overwrite a newer tap message");
+
+  // A private window: neither the manual setup nor the app's message switches the copying on.
+  {
+    chrome.extension = { inIncognitoContext: true };
+    delete store.tapMode;
+    delete globalThis.__vcLink;
+    const from = posts.length;
+    const sent = segmentsOnPorts();
+    vm.runInThisContext(src("content.js"), { filename: "content.js" });
+    await sleep(40);
+    await until(() => posts.length > from);
+    append(true);
+    runtimeListener({ kind: "vc-tap", on: true }, { id: "oggpddakdbffbjhkjmcakidgmhpgakia" });
+    append(true);
+    await sleep(60);
+    const taps = posts.slice(from).filter((p) => p.__vcCtl === 1).map((p) => p.tap);
+    check(taps.length >= 2 && taps.every((on) => on === false), `private window: the hook is never told to copy (got ${taps.join()})`);
+    check(segmentsOnPorts() === sent, "private window: no segment leaves the page");
+    // A browser that does not tell the script: the service worker is asked, and without its yes nothing is tapped.
+    delete chrome.extension;
+    vm.runInThisContext(src("content.js"), { filename: "content.js" });
+    const unknown = posts.length;
+    await sleep(40);
+    await until(() => posts.length > unknown);
+    check(lastTap() === false, "a window the script cannot judge is not tapped without the service worker's yes");
+    chrome.extension = { inIncognitoContext: false };
+    vm.runInThisContext(src("content.js"), { filename: "content.js" });
+    await sleep(40);
+    await until(() => lastTap() === true);
+    check(lastTap() === true, "a normal window is tapped as before");
+  }
 
   // Token removed (revocation): no tapping.
   delete store.sinkToken;

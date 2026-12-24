@@ -154,6 +154,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // A content script asks whether the source policy lets its frame tap; the
   // URLs are the browser's (frame and top document), never the page's.
   if (msg && msg.kind === "vc-source-state") {
+    // Nothing is tapped in a private window, whatever the policy says.
+    if (sender.tab && sender.tab.incognito === true) {
+      sendResponse({ tap: false, state: "private", groups: [] });
+      return false;
+    }
     spState({ frameId: sender.frameId, url: sender.url, tabUrl: sender.tab && sender.tab.url }).then(sendResponse, () => sendResponse({ tap: false, state: "error", groups: [] }));
     return true;
   }

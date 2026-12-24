@@ -151,6 +151,7 @@ const until = async (f, ms = 1000) => {
     }
   };
   globalThis.chrome = {
+    extension: { inIncognitoContext: false },
     runtime: {
       id: "oggpddakdbffbjhkjmcakidgmhpgakia",
       lastError: null,

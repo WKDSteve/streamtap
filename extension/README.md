@@ -136,12 +136,13 @@ instead and says why, so nothing is lost: on the PC `replay` and `mux` handle th
    is on another origin later (every frame of the tab is judged by it), the choice ends and the app shows the tab as not captured.
 
 Notes: a browser paired this way taps only the tabs you chose; entering port and token in the
-popup (**save**) returns to the old behaviour (every tab). Tabs are listed from what the
+popup (**save**) returns to the old behaviour (every tab). In private windows nothing is captured
+either way, also with a file or the tailnet as the target; the popup says so there. Tabs are listed from what the
 content scripts report (`sender.tab`), so the extension needs no `tabs` permission and no
 access to all sites for this; for the same reason there are **no page previews** (a screenshot
 needs `activeTab` on a click or host access to all sites), only the favicon (permission
 `favicon`) and the title. Tabs of private windows (where you allowed the extension there) are
-left out: the app sees neither title, host nor favicon of them and cannot capture them. An open native port keeps the service worker alive while the app
+left out: the app sees neither title, host nor favicon of them. An open native port keeps the service worker alive while the app
 runs. The pairing needs Chrome, Edge or Brave; the Firefox build (below) does not pair.
 
 After editing a file, hit the reload icon on `chrome://extensions` and reload
