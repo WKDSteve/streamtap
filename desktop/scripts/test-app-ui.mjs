@@ -58,6 +58,14 @@ I18N.setLanguage("fr");
 check(I18N.lang === "en", "an unknown language falls back to English");
 
 const html = read("index.html");
+// A panel that starts hidden is filled by applyStatic(); a copy of a text in the markup would only be shipped twice.
+{
+  const panels = [...html.matchAll(/<section id="([\w-]+)"[^>]*\bhidden>([\s\S]*?)<\/section>/g)];
+  check(panels.map((p) => p[1]).join() === "browser,phones,settings", `the panels that start hidden: ${panels.map((p) => p[1])}`);
+  for (const [, id, body] of panels) {
+    for (const m of body.matchAll(/data-i18n="([^"]+)"[^>]*>([^<]+)</g)) check(false, `${id} carries a copy of the text ${m[1]}`);
+  }
+}
 for (const m of html.matchAll(/data-i18n(?:-aria-label|-title)?="([^"]+)"/g)) check(m[1] in en, `index.html uses unknown key ${m[1]}`);
 // Names and commands are not translated by the browser: the brand and every command carry translate="no", and
 // no static text holds a command (it stands in an element of its own).

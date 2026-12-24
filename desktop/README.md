@@ -696,11 +696,12 @@ What it does:
   unknown value there falls back to *System* without failing the rest of the
   file. While the stored config is unusable (see above) the choice applies to
   the running app only and is not written. All texts of the UI are translated
-  (`ui/i18n.js`, one table per language, no dependency); error texts that come
-  from the app's Rust side (failed commands, config, registry and bridge errors,
-  the ffmpeg output) stay English, and page titles and URLs are shown as the
-  page sent them. Mux failures carry a stable `reason` key next to the English
-  `meaning`, so the UI shows the exit code's meaning in the chosen language.
+  (`ui/i18n.js`, both languages side by side per text, no dependency); error
+  texts that come from the app's Rust side (failed commands, config, registry
+  and bridge errors, the ffmpeg output) stay English, and page titles and URLs
+  are shown as the page sent them. Mux failures carry a stable `reason` key next
+  to the English `meaning`, so the UI shows the exit code's meaning in the
+  chosen language.
 - **Captures:** every capture directory in the captures folder (named like the
   sink names them, `<unix seconds>_<session>[-n]`; other folders are ignored),
   newest first, refreshed
