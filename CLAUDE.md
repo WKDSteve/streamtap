@@ -40,7 +40,8 @@ A new process start belongs in `tools/process-starts.allow` and `docs/PROCESSES.
     twelve and detectors for the common features newer than the target (web-features) and fails on a use without a
     `baseline-guard: <feature id>` mark; a marked use needs its fallback tested. Every feature newer than Chrome 116 or
     Firefox 128 is listed in `extension/scripts/baseline-newer.json` (regenerate with `gen-baseline-newer.mjs`); those
-    without a detector still rest on the review;
+    without a detector still rest on the review. CI also runs the extension in Chrome 116 itself
+    (`tools/oldest-chrome.mjs`, job `extension-sheet`): the popup and one MSE capture;
   - the app's page (`desktop/crates/streamtap-app/ui`, WebView2): Baseline Widely available (`.mwgrc` in the root).
 
   Neither UI has a `package.json`, so there is no `browserslist`. Newer features only behind feature detection with a

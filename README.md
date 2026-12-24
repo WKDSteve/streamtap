@@ -202,7 +202,10 @@ offset the browser set itself, which the mux lays the appends out by; its last
 step muxes that capture and reads the MP4 with ffprobe (no partial overlap kept,
 audio PTS strictly rising, no video PTS twice; needs ffmpeg on the PATH).
 Branded Chrome refuses an unpacked extension, so CI runs that sheet in the job
-`extension-sheet` on Linux. The release and the rolling build stay on the
+`extension-sheet` on Linux. The same job runs the extension once more in Chrome
+116, the oldest one its manifest allows (`tools/oldest-chrome.mjs`): the popup
+opens without an error and an append reaches the sink. The release and the
+rolling build stay on the
 author's self-hosted Windows runner (`tools/check-workflows.py` keeps CI off it).
 `open-folder` and `open-result` drive the real app window (appkit's
 `sheet-driver`): the capture's folder in Explorer, and its result in the
