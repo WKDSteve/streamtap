@@ -29,95 +29,96 @@
   <div id="notices" class="notices"></div>
   <div id="pairing" class="notices" aria-live="assertive"></div>
 
+  <!-- A panel that starts hidden holds no texts: applyStatic() (i18n.js) fills them before it can be opened. -->
   <section id="browser" class="panel" aria-labelledby="browser-h" hidden>
-    <h2 id="browser-h" data-i18n="connectBrowser">Connect browser</h2>
-    <p class="hint"><span data-i18n="browserIntro1">Register the connector for a browser once. After that the streamtap extension pairs itself with this app (you approve it here) and receives port and token without copy and paste. Chrome, Edge and Brave; reload the extension on </span><code translate="no">chrome://extensions</code><span data-i18n="browserIntro2"> after updating it. The extension popup stays available as a manual fallback.</span></p>
+    <h2 id="browser-h" data-i18n="connectBrowser"></h2>
+    <p class="hint"><span data-i18n="browserIntro1"></span><code translate="no">chrome://extensions</code><span data-i18n="browserIntro2"></span></p>
     <div id="browser-container" class="notices"></div>
     <ul id="browser-reg" class="plain"></ul>
     <p id="browser-note" class="hint" hidden></p>
-    <h3 data-i18n="pairedBrowsers">Paired browsers</h3>
+    <h3 data-i18n="pairedBrowsers"></h3>
     <ul id="approvals" class="plain"></ul>
-    <h3 data-i18n="tabsWithVideo">Tabs with video</h3>
+    <h3 data-i18n="tabsWithVideo"></h3>
     <p id="tabs-hint" class="hint"></p>
     <div id="tabs"></div>
   </section>
 
   <section id="phones" class="panel" aria-labelledby="phones-h" hidden>
-    <h2 id="phones-h" data-i18n="phones">Phones</h2>
-    <p class="hint" data-i18n="phonesIntro">The streamtap add-on on your own phone can send to this sink through your tailnet. The sink stays on this PC's loopback address; Tailscale Serve gives it a name and a certificate inside the tailnet. Each phone is paired once, gets a key of its own and can be revoked alone.</p>
+    <h2 id="phones-h" data-i18n="phones"></h2>
+    <p class="hint" data-i18n="phonesIntro"></p>
     <form id="tailnet-form" autocomplete="off">
       <div class="field wide">
-        <label for="tailnet" data-i18n="tailnetName">Name of this PC in the tailnet</label>
+        <label for="tailnet" data-i18n="tailnetName"></label>
         <div class="row">
           <input id="tailnet" name="tailnet" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="tailnet-hint">
-          <button id="tailnet-save" type="submit" class="primary" data-i18n="save">Save</button>
+          <button id="tailnet-save" type="submit" class="primary" data-i18n="save"></button>
         </div>
         <p id="tailnet-error" class="hint bad" role="alert" hidden></p>
-        <p id="tailnet-lock" class="hint" hidden data-i18n="tailnetLock">Stop the sink to change the name.</p>
-        <p id="tailnet-hint" class="hint" data-i18n="tailnetHint">As the tailnet shows it, for example pc.example.ts.net (with Headscale: pc and your base domain): lower case, no https://, no port. Empty: phones are off.</p>
+        <p id="tailnet-lock" class="hint" hidden data-i18n="tailnetLock"></p>
+        <p id="tailnet-hint" class="hint" data-i18n="tailnetHint"></p>
       </div>
     </form>
     <div id="serve-box" hidden>
-      <h3 data-i18n="serveHeading">Forward it with Tailscale Serve</h3>
-      <p class="hint"><span data-i18n="serveHint1">Run this once in a terminal on this PC; the app never starts Tailscale itself. Never use </span><code translate="no">tailscale funnel</code><span data-i18n="serveHint2"> for it: that is the public internet. A Headscale that hands out no certificate cannot do this.</span></p>
+      <h3 data-i18n="serveHeading"></h3>
+      <p class="hint"><span data-i18n="serveHint1"></span><code translate="no">tailscale funnel</code><span data-i18n="serveHint2"></span></p>
       <div class="row">
         <code id="serve-cmd" class="cmd" translate="no"></code>
-        <button id="serve-copy" type="button" data-i18n="copy">Copy</button>
+        <button id="serve-copy" type="button" data-i18n="copy"></button>
       </div>
     </div>
-    <h3 data-i18n="pairPhone">Pair a phone</h3>
+    <h3 data-i18n="pairPhone"></h3>
     <p id="phones-state" class="hint" role="status"></p>
     <div class="row">
-      <button id="phone-pair" type="button" class="primary" data-i18n="showPairingCode">Show pairing code</button>
+      <button id="phone-pair" type="button" class="primary" data-i18n="showPairingCode"></button>
     </div>
     <div id="pairing-box" class="pairing" hidden>
       <div id="pairing-qr"></div>
       <div class="pairing-text">
-        <p data-i18n="pairingSteps">Scan the code with the phone's camera and open the link in the browser that has the streamtap add-on, then confirm in the add-on's popup. Or type the PC and the code into the popup (Target).</p>
+        <p data-i18n="pairingSteps"></p>
         <dl class="facts">
-          <dt data-i18n="pairingPc">PC</dt><dd id="pairing-pc"></dd>
-          <dt data-i18n="pairingCode">Code</dt><dd id="pairing-code"></dd>
-          <dt data-i18n="pairingLink">Link</dt><dd id="pairing-link"></dd>
-          <dt data-i18n="pairingValid">Valid until</dt><dd id="pairing-until"></dd>
+          <dt data-i18n="pairingPc"></dt><dd id="pairing-pc"></dd>
+          <dt data-i18n="pairingCode"></dt><dd id="pairing-code"></dd>
+          <dt data-i18n="pairingLink"></dt><dd id="pairing-link"></dd>
+          <dt data-i18n="pairingValid"></dt><dd id="pairing-until"></dd>
         </dl>
         <div class="row">
-          <button id="pairing-close" type="button" data-i18n="hideCode">Hide the code</button>
+          <button id="pairing-close" type="button" data-i18n="hideCode"></button>
         </div>
       </div>
     </div>
-    <h3 data-i18n="pairedPhones">Paired phones</h3>
+    <h3 data-i18n="pairedPhones"></h3>
     <ul id="phones-list" class="plain"></ul>
     <div class="row">
-      <button id="phones-refresh" type="button" data-i18n="refresh">Refresh</button>
+      <button id="phones-refresh" type="button" data-i18n="refresh"></button>
     </div>
   </section>
 
   <section id="settings" class="panel" aria-labelledby="settings-h" hidden>
-    <h2 id="settings-h" data-i18n="settings">Settings</h2>
-    <p id="settings-lock" class="hint" hidden data-i18n="settingsLock">Stop the sink to change port, captures folder or token.</p>
+    <h2 id="settings-h" data-i18n="settings"></h2>
+    <p id="settings-lock" class="hint" hidden data-i18n="settingsLock"></p>
     <div id="config-access" class="notices"></div>
     <form id="settings-form" autocomplete="off">
       <div class="field">
-        <label for="port" data-i18n="port">Port</label>
+        <label for="port" data-i18n="port"></label>
         <input id="port" name="port" type="number" min="1024" max="65535" inputmode="numeric" required>
       </div>
       <div class="field wide">
-        <label for="dir" data-i18n="capturesFolder">Captures folder</label>
+        <label for="dir" data-i18n="capturesFolder"></label>
         <input id="dir" name="dir" type="text" spellcheck="false" autocorrect="off" required>
       </div>
       <div class="field wide">
-        <label for="token" data-i18n="token">Token</label>
+        <label for="token" data-i18n="token"></label>
         <div class="row">
           <input id="token" name="token" type="password" readonly spellcheck="false" autocomplete="off">
-          <button id="token-show" type="button" aria-pressed="false" data-i18n="show">Show</button>
-          <button id="token-copy" type="button" data-i18n="copy">Copy</button>
-          <button id="token-new" type="button" data-i18n="newToken">New token</button>
+          <button id="token-show" type="button" aria-pressed="false" data-i18n="show"></button>
+          <button id="token-copy" type="button" data-i18n="copy"></button>
+          <button id="token-new" type="button" data-i18n="newToken"></button>
         </div>
-        <p class="hint" data-i18n="tokenHint">A browser paired through Connect browser gets port and token by itself. Otherwise paste them into the streamtap extension popup, then reload the video page.</p>
+        <p class="hint" data-i18n="tokenHint"></p>
       </div>
       <p id="settings-error" class="hint bad" role="alert" hidden></p>
       <div class="row">
-        <button id="settings-save" type="submit" class="primary" data-i18n="save">Save</button>
+        <button id="settings-save" type="submit" class="primary" data-i18n="save"></button>
       </div>
     </form>
     <h3 data-i18n="sources"></h3>
@@ -140,29 +141,29 @@
       </div>
     </form>
     <!-- Outside the form: language and theme stay changeable while the sink runs. -->
-    <h3 data-i18n="appearance">Appearance</h3>
+    <h3 data-i18n="appearance"></h3>
     <div class="row prefs">
       <div class="field">
-        <label for="pref-language" data-i18n="language">Language</label>
+        <label for="pref-language" data-i18n="language"></label>
         <select id="pref-language">
-          <option value="system" data-i18n="optSystem">System</option>
+          <option value="system" data-i18n="optSystem"></option>
           <option value="de" lang="de">Deutsch</option>
           <option value="en" lang="en">English</option>
         </select>
       </div>
       <div class="field">
-        <label for="pref-theme" data-i18n="theme">Theme</label>
+        <label for="pref-theme" data-i18n="theme"></label>
         <select id="pref-theme">
-          <option value="system" data-i18n="optSystem">System</option>
-          <option value="light" data-i18n="themeLight">Light</option>
-          <option value="dark" data-i18n="themeDark">Dark</option>
+          <option value="system" data-i18n="optSystem"></option>
+          <option value="light" data-i18n="themeLight"></option>
+          <option value="dark" data-i18n="themeDark"></option>
         </select>
       </div>
     </div>
-    <p class="hint" data-i18n="prefsHint">Applies at once, also while the sink runs.</p>
+    <p class="hint" data-i18n="prefsHint"></p>
     <dl class="facts">
       <dt translate="no">ffmpeg</dt><dd id="fact-ffmpeg">-</dd>
-      <dt data-i18n="sinkProgram">Sink program</dt><dd id="fact-sink">-</dd>
+      <dt data-i18n="sinkProgram"></dt><dd id="fact-sink">-</dd>
     </dl>
   </section>
 
