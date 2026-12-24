@@ -64,7 +64,7 @@ return {
         .. " if (v.verdict === 'skip') throw new Error('n/a  ' + v.why);"
         .. " if (v.verdict !== 'green') throw new Error(JSON.stringify(v.checks ?? v.why));"
         .. " return true; })",
-      note = "the muxed capture: no partial overlap kept, audio PTS strictly rising, no video PTS twice (ffprobe)",
+      note = "the muxed capture: out.mp4 in its folder, no partial overlap, audio PTS rising, no video PTS twice",
     },
   },
 }

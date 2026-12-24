@@ -1,5 +1,6 @@
--- Mux of a real capture: it needs the segments of a real recording and ffmpeg, which no sheet of this repository has
--- yet. A person does it; the sheet asks. Open result of a muxed capture is open-result.sheet.lua.
+-- Mux of a real capture in the app: mse-seq-bframes muxes a capture of the fixture with the sink and measures the
+-- file; what the app says meanwhile and how a real recording plays, a person looks at and the sheet asks. Open result
+-- of a muxed capture is open-result.sheet.lua.
 return {
   id = "streamtap.handtest-mux",
   feature = "streamtap.mux",

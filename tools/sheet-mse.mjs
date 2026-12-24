@@ -25,8 +25,9 @@
 //                   <run>/seq-bframes-va.streamtap and the truth beside it, the fixtures of
 //                   desktop/crates/streamtap-sink/tests/fixtures (its README says how they were made)
 //   GET /seq-mux    muxes the run's capture of /seq-va with `streamtap-sink mux` and judges the MP4 with ffprobe (JSON, see
-//                   `muxVerdict`): the sink reported no partial overlap, the audio PTS rise strictly, the video PTS
-//                   hold no value twice. Without ffprobe it answers `{ "verdict": "skip" }`, with the reason.
+//                   `muxVerdict`): the capture's folder holds out.mp4, the sink reported no partial overlap, the
+//                   audio PTS rise strictly, the video PTS hold no value twice. Without ffprobe it answers
+//                   `{ "verdict": "skip" }`, with the reason.
 // /index and /drm-state answer any origin: the sheet drm-refused reads them from the extension's own page.
 // The sink listens on the fixed port SINK_PORT with the fixed token SINK_TOKEN: the sheet stores both in the
 // extension (as the popup does), and a loopback sink of a test run guards nothing worth a secret.
@@ -232,9 +233,11 @@ function indexLines() {
   return lines.filter(Boolean).join('\n');
 }
 
-// The verdict on the mux of the capture of /seq-va: `streamtap-sink mux` on the one session folder of the run, then
-// ffprobe on the MP4 (the packets' pts_time, in the order of the file). A B-frame video has PTS out of order in the
-// decoding order, so only a repeated value is wrong there; audio has none out of order. `checks` names each rule.
+// The verdict on the mux of the capture of /seq-va: `streamtap-sink mux` on the one session folder of the run, without
+// `--out`: the app takes a capture as muxed when its folder holds the file `out.mp4` (paths.rs), the name the sink
+// gives the result by itself. Then ffprobe on the MP4 (the packets' pts_time, in the order of the file). A B-frame
+// video has PTS out of order in the decoding order, so only a repeated value is wrong there; audio has none out of
+// order. `checks` names each rule.
 function muxVerdict() {
   const have = (tool) => {
     const r = spawnSync(tool, ['-version'], { encoding: 'utf8' });
@@ -245,12 +248,15 @@ function muxVerdict() {
     (d) => d.isDirectory() && existsSync(join(captures, d.name, 'index.jsonl')),
   );
   if (sessions.length !== 1) return { verdict: 'red', why: `${sessions.length} captures in the run, not one` };
-  const out = join(run, 'seq-va-mux.mp4');
-  const muxed = spawnSync(exe, ['mux', join(captures, sessions[0].name), '--out', out, '--verbose'], {
+  const session = join(captures, sessions[0].name);
+  const out = join(session, 'out.mp4');
+  const muxed = spawnSync(exe, ['mux', session, '--verbose'], {
     encoding: 'utf8',
     timeout: 120000,
   });
   const checks = [{ ok: muxed.status === 0, what: `the mux ended with exit ${muxed.status}` }];
+  const size = statSync(out, { throwIfNoEntry: false })?.size ?? 0;
+  checks.push({ ok: size > 0, what: `out.mp4 in the capture's folder has ${size} bytes` });
   const partial = [...(muxed.stderr ?? '').matchAll(/(\d+) partial overlap\(s\) kept/g)].reduce((n, m) => n + Number(m[1]), 0);
   checks.push({ ok: partial === 0, what: `the sink kept ${partial} partial overlap(s)` });
   const times = (select) => {
