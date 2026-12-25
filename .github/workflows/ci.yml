@@ -167,25 +167,7 @@ jobs:
       - name: Release packaging
         run: pwsh -NoProfile -File scripts/test-release.ps1
       - name: PSScriptAnalyzer on the scripts
-        run: |
-          # The gallery is down now and then: a download is tried a few times.
-          $pinned = Get-Module PSScriptAnalyzer -ListAvailable | Where-Object Version -EQ '1.24.0'
-          for ($try = 1; -not $pinned -and $try -le 3; $try++) {
-              try {
-                  Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Scope CurrentUser -Force -ErrorAction Stop
-                  $pinned = $true
-              }
-              catch {
-                  if ($try -eq 3) { throw }
-                  Start-Sleep -Seconds (20 * $try)
-              }
-          }
-          # Import by version too: autoloading would take the newest copy, not the pinned one.
-          Import-Module PSScriptAnalyzer -RequiredVersion 1.24.0
-          (Get-Module PSScriptAnalyzer).Version
-          $found = @(Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error, Warning)
-          $found | Format-Table -AutoSize | Out-String | Write-Output
-          if ($found) { exit 1 }
+        run: pwsh -NoProfile -File scripts/lint-ps1.ps1 -Install
 
   rust:
     needs: plan

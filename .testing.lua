@@ -96,6 +96,20 @@ local steps = {
     timeout = "2m",
   },
   ["check-size"] = { run = { "python", "tools/check-size.py" }, timeout = "2m" },
+  -- PSScriptAnalyzer as in the CI (one script, one version). It takes seconds, so quick runs it only when a .ps1 was
+  -- changed. Without the module it skips itself; nothing is installed here.
+  ["lint-ps1-changed"] = {
+    run = { "scripts/lint-ps1.ps1", "-Changed" },
+    when = { os = { "windows" } },
+    skip_exit = 3,
+    timeout = "3m",
+  },
+  ["lint-ps1"] = {
+    run = { "scripts/lint-ps1.ps1" },
+    when = { os = { "windows" } },
+    skip_exit = 3,
+    timeout = "3m",
+  },
   clippy = {
     run = cargo("clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"),
     timeout = "40m",
@@ -125,7 +139,8 @@ local steps = {
     },
   },
 }
-local quick = { "fmt", "tools-test", "control-chars", "process-starts", "color-literals", "check-size" }
+local quick =
+  { "fmt", "tools-test", "control-chars", "process-starts", "color-literals", "check-size", "lint-ps1-changed" }
 for _, file in ipairs(node_tests) do
   local name = "node-" .. file:match("([^/]+)%.mjs$")
   steps[name] = { run = { "node", file }, timeout = "5m" }
@@ -137,7 +152,7 @@ return {
     default = "full",
     profiles = {
       quick = quick,
-      full = { "quick", "clippy", "test" },
+      full = { "quick", "lint-ps1", "clippy", "test" },
       browser = { "page-install", "page-lint-css", "page-lint-legacy", "page-check", "sheets" },
     },
     steps = steps,
