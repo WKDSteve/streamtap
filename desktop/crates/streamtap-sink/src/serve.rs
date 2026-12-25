@@ -681,7 +681,7 @@ fn before_hello(
                 let answer = match op.as_str() {
                     "stream" => stream::control(door.live, &device, &client),
                     "stream-end" => {
-                        serde_json::json!({ "ok": true, "ended": door.live.revoke(&client) })
+                        serde_json::json!({ "ok": true, "ended": door.live.revoke(&client, &device) })
                     }
                     _ => control(door.tailnet, &op, &device),
                 };

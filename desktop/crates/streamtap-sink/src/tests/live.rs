@@ -442,11 +442,31 @@ fn a_program_that_is_revoked_reads_no_more() {
     let mut other = Http::get(port, &w.name, &token);
     mine.chunks(2);
     other.chunks(2);
-    assert_eq!(w.live.revoke("me"), 1);
+    assert_eq!(w.live.revoke("me", ""), 1);
     is_cut(&mut mine);
     w.both(1..3);
     let got = other.chunks(2);
     assert_eq!(times(&got[1])[0].0, 1, "the other program reads on");
+}
+
+/// The source of a capture is locked in the app: nobody reads on, also not what is in the window already.
+#[test]
+fn a_capture_whose_streams_are_ended_is_cut_for_everybody() {
+    let mut w = Watched::new("live-locked", Live::new(WINDOW));
+    w.begin();
+    w.both(0..2);
+    let (port, token) = w.live.open(&w.name, "other").expect("a stream");
+    let mut mine = w.watch("");
+    let mut other = Http::get(port, &w.name, &token);
+    mine.chunks(2);
+    other.chunks(2);
+    assert_eq!(w.live.revoke("", "another capture"), 0);
+    assert_eq!(w.live.revoke("", &w.name), 2);
+    is_cut(&mut mine);
+    is_cut(&mut other);
+    let (port, _) = w.open();
+    let old = Http::get(port, &format!("{}?back=60", w.name), &token);
+    assert_eq!(old.status, 401, "the old token opens nothing");
 }
 
 /// A segment can come in several appends, also cut in the middle of a box: it goes out in one piece, or not at all.

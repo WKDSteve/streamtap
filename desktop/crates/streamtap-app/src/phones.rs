@@ -156,6 +156,14 @@ pub(crate) fn end_streams(port: u16, token: &Token, client: &str) {
     let _ = exchange(port, &request);
 }
 
+/// Takes back every live stream of `capture`, whoever reads it; whether the sink said that it did.
+pub(crate) fn end_streams_of(port: u16, token: &Token, capture: &str) -> bool {
+    let request = serde_json::json!({
+        "type": "control", "token": token.expose(), "op": "stream-end", "device": capture,
+    });
+    exchange(port, &request).is_ok_and(|answer| answer["ok"] == true)
+}
+
 /// One `control` message to the sink and its answer. Every step is bounded by what is left of [`ASK_TIMEOUT`].
 fn exchange(port: u16, request: &serde_json::Value) -> Result<serde_json::Value, String> {
     use tungstenite::client::IntoClientRequest;

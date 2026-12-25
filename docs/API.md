@@ -181,7 +181,8 @@ never have a stream. WebM (VP9, Opus in WebM) and players that use the sequence 
 also show later, when the first media has come.
 
 The token opens this one capture. It ends when nobody read with it for a minute, with the capture, and with the pairing.
-It belongs in the `Authorization` header only: never in the address, on a command line or in a log.
+Locking the source group of the page in the app ends it too, for every program, within about two seconds. It belongs in
+the `Authorization` header only: never in the address, on a command line or in a log.
 
 ```text
 GET /live/1766450000_a1b2c3d4?back=30 HTTP/1.1
@@ -199,7 +200,8 @@ Authorization: Bearer <token>
   the page plays something else (an advertisement) or when the viewer goes back, the answer ends properly (with the last,
   empty chunk). Connect again with the same address and token: the next answer begins with the new `moov`.
 - It also ends properly when a reader falls so far behind that the window went on without it, and at the end of the
-  capture, after everything was sent. A pairing taken back, or media that turns out to be protected, cuts it.
+  capture, after everything was sent. A pairing taken back, a source group that the user
+  locks, or media that turns out to be protected cuts it.
 - Reading slowly or not at all never holds up the capture.
 
 | Status | Meaning |
