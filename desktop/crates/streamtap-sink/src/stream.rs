@@ -267,12 +267,12 @@ impl Live {
         Ok((port, token))
     }
 
-    /// Takes back every token of `client`; its readers end.
-    pub(crate) fn revoke(&self, client: &str) -> usize {
+    /// Takes back every token of the program `client`, or every token of `capture`; their readers end.
+    pub(crate) fn revoke(&self, client: &str, capture: &str) -> usize {
         let mut state = self.state();
         let before = state.grants.len();
         state.grants.retain(|g| {
-            let stays = g.client != client;
+            let stays = g.client != client && g.capture.name != capture;
             if !stays {
                 g.revoked.store(true, Ordering::SeqCst);
                 g.capture.news.notify_all();

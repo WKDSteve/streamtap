@@ -46,7 +46,7 @@ pub enum Header {
     Control {
         token: String,
         op: String,
-        /// What it is about: a device, or for `stream` a capture.
+        /// What it is about: a device, or for `stream` and `stream-end` a capture.
         #[serde(default)]
         device: String,
         /// For whom the app asks (`stream`, `stream-end`): a paired program.

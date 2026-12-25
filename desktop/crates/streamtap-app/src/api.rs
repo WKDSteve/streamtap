@@ -26,7 +26,7 @@ use streamtap_host::framing::read_line;
 use streamtap_host::proto::SourceState;
 
 use crate::captures::{self, CaptureInfo};
-use crate::hub::{read_line_until, Hub};
+use crate::hub::{read_line_until, Hub, TabView};
 use crate::paths;
 use crate::secret::Token;
 use crate::AppState;
@@ -158,6 +158,9 @@ struct Shared {
     /// How many of `open` have not proved anything yet.
     unproven: AtomicUsize,
     list: Mutex<Option<(Instant, Arc<Listing>)>>,
+    /// The captures somebody got a live stream of, with their site and title. A thread looks after them while there
+    /// is one (`guard`).
+    lent: Mutex<BTreeMap<String, (String, String)>>,
 }
 
 /// The captures as they were last read.
@@ -242,6 +245,7 @@ impl Server {
             open: AtomicUsize::new(0),
             unproven: AtomicUsize::new(0),
             list: Mutex::new(None),
+            lent: Mutex::new(BTreeMap::new()),
         });
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -689,8 +693,81 @@ impl Shared {
         Ok(out)
     }
 
+    /// Whether the capture of this site and title comes from a tab whose source the user locked. The title of a page can
+    /// change while it runs: when no tab has that of the capture any more, one locked tab of its site is enough.
+    fn is_locked(&self, host: &str, title: &str) -> bool {
+        let view = self.hub.view();
+        let tabs = view.connections.iter().filter(|c| c.approved);
+        let tabs = tabs.flat_map(|c| &c.tabs).filter(|t| t.host == host);
+        let locked = |t: &TabView| {
+            let source = t.source.as_ref();
+            source.is_some_and(|s| s.state == SourceState::Locked)
+        };
+        let (own, others): (Vec<&TabView>, Vec<&TabView>) =
+            tabs.partition(|t| same_title(title.trim(), text(&t.title, 300).trim()));
+        if own.is_empty() {
+            return others.into_iter().any(locked);
+        }
+        own.into_iter().any(|t| t.drm || locked(t))
+    }
+
+    fn lent(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, String)>> {
+        self.lent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that somebody gets a stream of this capture, before there is one.
+    fn lend(self: &Arc<Self>, info: &CaptureInfo) -> std::io::Result<()> {
+        let mut lent = self.lent();
+        if lent.is_empty() {
+            let api = Arc::clone(self);
+            std::thread::Builder::new().spawn(move || api.guard())?;
+        }
+        lent.insert(info.id.clone(), (info.host.clone(), info.title.clone()));
+        Ok(())
+    }
+
+    /// Every tick, while a capture is lent: ends the streams of those whose source was locked. The page's side only
+    /// stops copying then; its capture stays open, and a reader could go on with what is in the window.
+    fn guard(&self) {
+        loop {
+            std::thread::sleep(TICK);
+            // Read before the look at the sink: what is lent after that look is not judged by it.
+            let lent = self.lent().clone();
+            let runs = self.sink_runs();
+            let list = self.captures();
+            let over = |id: &str| list.captures.iter().any(|c| c.id == id && !c.live);
+            for (id, of) in lent {
+                if !runs || over(&id) {
+                    self.lent().remove(&id);
+                } else if self.is_locked(&of.0, &of.1) {
+                    // Taken out before the streams end: one that is lent anew meanwhile, unlocked again, stays in.
+                    self.lent().remove(&id);
+                    if !self.end_streams(&id) {
+                        // A sink that did not answer is asked again at the next tick.
+                        self.lent().insert(id, of);
+                    }
+                }
+            }
+            // Decided under the lock `lend` holds, so no capture is lent to a guard that is about to go.
+            let lent = self.lent();
+            if lent.is_empty() {
+                return;
+            }
+        }
+    }
+
+    fn end_streams(&self, capture: &str) -> bool {
+        let (port, token) = self.sink_door();
+        crate::phones::end_streams_of(port, &token, capture)
+    }
+
+    fn sink_door(&self) -> (u16, Token) {
+        let g = self.state.lock();
+        (g.settings.port, g.settings.token.clone())
+    }
+
     /// The address and the token of the live stream of a running capture, made by the sink for `client`.
-    fn stream(&self, id: &str, client: &str) -> Answer {
+    fn stream(self: &Arc<Self>, id: &str, client: &str) -> Answer {
         let list = self.captures();
         let info = list.captures.iter().find(|c| c.id == id);
         let info = info.ok_or_else(|| refuse("not-found", "no such capture"))?;
@@ -703,24 +780,20 @@ impl Shared {
         if !info.live {
             return Err(refuse("not-live", "this capture is over"));
         }
-        let locked = |s: &Value| {
-            let captures = s["captures"].as_array();
-            s["locked"] == true && captures.is_some_and(|c| c.iter().any(|c| c == id))
+        let locked = || {
+            let why = "the source group of this capture is locked in the app";
+            refuse("locked", why)
         };
-        if self.sessions().values().any(locked) {
-            return Err(refuse(
-                "locked",
-                "the source group of this capture is locked in the app",
-            ));
+        if self.is_locked(&info.host, &info.title) {
+            return Err(locked());
         }
         if !self.sink_runs() {
             return Err(refuse("sink-stopped", "the sink is not running"));
         }
         // Asked without the lock: the page and the other programs do not wait for the sink's answer.
-        let (port, token) = {
-            let g = self.state.lock();
-            (g.settings.port, g.settings.token.clone())
-        };
+        let (port, token) = self.sink_door();
+        self.lend(info)
+            .map_err(|e| refuse("failed", format!("cannot look after the stream: {e}")))?;
         let (at, stream) =
             crate::phones::open_stream(port, &token, id, client).map_err(|(code, sentence)| {
                 let known = ["not-live", "unsupported", "drm"];
@@ -732,11 +805,15 @@ impl Shared {
             crate::phones::end_streams(port, &token, client);
             return Err(refuse("failed", "the pairing was revoked"));
         }
+        if self.is_locked(&info.host, &info.title) {
+            self.end_streams(id);
+            return Err(locked());
+        }
         Ok(json!({ "url": format!("http://127.0.0.1:{at}/live/{id}"), "token": stream }))
     }
 
     fn answer(
-        &self,
+        self: &Arc<Self>,
         request: Request,
         client: &str,
         news: &Mutex<Option<News>>,
@@ -1406,18 +1483,31 @@ mod tests {
         assert!(host.starts_with("127.0.0.1:") && host != format!("127.0.0.1:{port}"));
         assert_eq!(path, format!("live/{id}"));
 
-        let mut stream = TcpStream::connect(host).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .unwrap();
-        let request = format!(
-            "GET /{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n\r\n"
-        );
-        stream.write_all(request.as_bytes()).unwrap();
-        let mut answer = BufReader::new(stream);
-        let mut first = String::new();
-        answer.read_line(&mut first).unwrap();
-        assert_eq!(first, "HTTP/1.1 200 OK\r\n");
+        let get = |host: &str, token: &str| {
+            let mut stream = TcpStream::connect(host).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let request = format!(
+                "GET /{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n\r\n"
+            );
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut answer = BufReader::new(stream);
+            let mut first = String::new();
+            answer.read_line(&mut first).unwrap();
+            assert_eq!(first, "HTTP/1.1 200 OK\r\n");
+            answer
+        };
+        let is_cut = |mut answer: BufReader<TcpStream>| {
+            let mut rest = Vec::new();
+            let end = answer.read_to_end(&mut rest);
+            assert!(
+                end.is_ok(),
+                "the connection is over, not only silent: {end:?}"
+            );
+            assert!(!rest.ends_with(b"0\r\n\r\n"), "cut, not ended");
+        };
+        let mut answer = get(host, token);
         // The picture of the page, as it came.
         let media = &cut.media[0].bytes;
         let data = &media[media.len() - 200..];
@@ -1429,22 +1519,44 @@ mod tests {
             seen.extend_from_slice(&some[..n]);
         }
 
+        // The user locks the source of the page: nobody reads on, and nobody gets a new stream until it is unlocked.
+        let (conn, _browser) = browser(&st);
+        let tabs = |list: &[(&str, SourceState)]| {
+            let tab = |(i, (title, state)): (u32, &(&str, SourceState))| TabInfo {
+                title: (*title).into(),
+                tapping: true,
+                ..tab(i, false, *state)
+            };
+            hub(&st).tabs(conn, (1..).zip(list).map(tab).collect());
+        };
+        tabs(&[("x", SourceState::Locked)]);
+        is_cut(answer);
+        assert_eq!(ask(&id)["code"], "locked");
+        // The page has another title by now.
+        tabs(&[("The next lecture", SourceState::Locked)]);
+        assert_eq!(ask(&id)["code"], "locked");
+        // Another tab of the same site is locked, this one is not.
+        tabs(&[("x", SourceState::Unlocked), ("y", SourceState::Locked)]);
+        let got = ask(&id);
+        let (url, again) = (&got["result"]["url"], &got["result"]["token"]);
+        let (url, again) = (url.as_str().expect("a url"), again.as_str().unwrap());
+        assert_ne!(again, token);
+        let host = url["http://".len()..].split_once('/').unwrap().0;
+        let answer = get(host, again);
+
         // The user takes the pairing back: the stream ends too, though the capture goes on.
         crate::revoke_browser(&st, &program.client, None).unwrap();
-        let mut rest = Vec::new();
-        let end = answer.read_to_end(&mut rest);
-        assert!(
-            end.is_ok(),
-            "the connection is over, not only silent: {end:?}"
-        );
-        assert!(!rest.ends_with(b"0\r\n\r\n"), "cut, not ended");
+        is_cut(answer);
         assert!(running("mp4") == id && ws.can_write());
         let log: Vec<String> = st.lock().log.iter().cloned().collect();
         assert!(
             log.iter().any(|l| l.contains("live stream: listening on")),
             "{log:?}"
         );
-        assert!(!log.iter().any(|l| l.contains(token)), "{log:?}");
+        assert!(
+            !log.iter().any(|l| l.contains(token) || l.contains(again)),
+            "{log:?}"
+        );
         st.shutdown();
         fs::remove_dir_all(&dir).unwrap();
     }
