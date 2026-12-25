@@ -1,8 +1,7 @@
 """The pages a person installs from name one way: download in the browser, check, start the program itself.
 
 A line that turns off the execution policy, takes the Mark-of-the-Web off a download or runs a download is what an
-endpoint protection reads as an attack, and what Windows checks the mark for. (The README has one such line for the
-scripts of a checkout, which came with git and are not a download: its section is not read here.)
+endpoint protection reads as an attack, and what Windows checks the mark for.
 """
 
 import re
@@ -11,7 +10,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGES = ["README.md", ".github/release-notes.md", ".github/rolling-notes.md", "scripts/release-readme.md"]
-CHECKOUT = "## Install (Windows, from the checkout)"
 FORBIDDEN = [
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
@@ -29,11 +27,7 @@ def findings(text):
 
 
 def page(name):
-    text = (ROOT / name).read_text(encoding="utf-8")
-    if name == "README.md":
-        before, rest = text.split(CHECKOUT)
-        return before + rest[rest.index("\n## ") :]
-    return text
+    return (ROOT / name).read_text(encoding="utf-8")
 
 
 class InstallPages(unittest.TestCase):

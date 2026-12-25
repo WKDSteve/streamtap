@@ -124,8 +124,8 @@ and the install would exist only there (the scripts refuse inside a Claude sessi
 ```
 
 Windows PowerShell 5.1 runs no script under its default execution policy (`Restricted`);
-then, from the repo folder, `powershell -NoProfile -ExecutionPolicy Bypass -File
-scripts\build-install.ps1` (or `pwsh` instead of `powershell`, as `:MyNative install` does).
+take PowerShell 7 there, as `:MyNative install` does: `pwsh -NoProfile -File scripts\build-install.ps1`
+from the repo folder.
 Close a streamtap app started from the checkout first: the build refuses while
 `desktop\target\release\streamtap-*.exe` runs.
 

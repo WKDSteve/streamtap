@@ -49,8 +49,8 @@ else HKCU:\Software). For tests.
 .EXAMPLE
 .\scripts\build-install.ps1
 .\scripts\build-install.ps1 -BuildOnly
-# Windows PowerShell 5.1 under its default execution policy (Restricted), from the repo folder:
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-install.ps1
+# where Windows PowerShell 5.1 runs no script (its default execution policy), from the repo folder:
+pwsh -NoProfile -File scripts\build-install.ps1
 #>
 [CmdletBinding()]
 param(
