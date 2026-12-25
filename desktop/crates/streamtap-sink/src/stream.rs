@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::follow::{follow, View};
+use crate::ring::Ring;
 use streamtap_core::live::Read as Place;
 
 /// Readers at the same time, of all captures together. Each holds one segment in memory.
@@ -28,7 +29,8 @@ const ACCEPT_POLL: Duration = Duration::from_millis(25);
 const READER_POLL: Duration = Duration::from_millis(250);
 /// How often a full socket is tried again.
 const WRITE_POLL: Duration = Duration::from_millis(5);
-/// A reader that takes nothing any more is let go this long after the end of the capture.
+/// A reader that takes nothing any more is let go this long after the end of the capture; every reader of one that is
+/// only watched, for its media goes then.
 const AFTER_END: Duration = Duration::from_mins(1);
 
 /// A capture that runs, as its connection (`Session`) and its readers know it.
@@ -41,6 +43,10 @@ pub(crate) struct Capture {
     pub(crate) unsupported: AtomicBool,
     /// The connection is over; everything is written.
     pub(crate) over: AtomicBool,
+    /// When that was.
+    ended: std::sync::OnceLock<Instant>,
+    /// Its media, when it is only watched; a capture that is kept has it in files of its own.
+    pub(crate) ring: Option<Arc<Ring>>,
     pub(crate) view: Mutex<View>,
     pub(crate) news: Condvar,
     followed: AtomicBool,
@@ -49,6 +55,14 @@ pub(crate) struct Capture {
 impl Capture {
     pub(crate) fn view(&self) -> std::sync::MutexGuard<'_, View> {
         self.view.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `len` bytes of a part.
+    pub(crate) fn read(&self, sb: u32, part: u32, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+        match &self.ring {
+            Some(ring) => ring.read(sb, part, offset, len),
+            None => crate::follow::read_at(&self.dir, sb, part, offset, len),
+        }
     }
 
     fn refusal(&self) -> Option<Refused> {
@@ -146,6 +160,8 @@ pub(crate) struct Live {
     /// How far back a reader can begin (microseconds).
     window: i64,
     unused: Duration,
+    /// See [`AFTER_END`].
+    pub(crate) after_end: Duration,
     state: Mutex<State>,
     readers: AtomicUsize,
     asking: AtomicUsize,
@@ -159,6 +175,7 @@ pub(crate) struct Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
+        let _ = self.capture.ended.set(Instant::now());
         self.capture.over.store(true, Ordering::SeqCst);
         let mut state = self.live.state();
         state.running.remove(&self.capture.name);
@@ -180,6 +197,7 @@ impl Live {
         Arc::new(Self {
             window: i64::try_from(window.as_micros()).unwrap_or(i64::MAX),
             unused,
+            after_end: AFTER_END,
             state: Mutex::default(),
             readers: AtomicUsize::new(0),
             asking: AtomicUsize::new(0),
@@ -204,6 +222,38 @@ impl Live {
 
     /// A capture began in `dir`; its name is that of the folder.
     pub(crate) fn enter(self: &Arc<Self>, dir: &Path) -> Running {
+        self.place(dir, None)
+    }
+
+    /// The same for one that is only watched, with its media in `ring`. It is followed from the beginning, whether
+    /// somebody watches or not: only the follower knows what can go.
+    pub(crate) fn enter_watched(
+        self: &Arc<Self>,
+        dir: &Path,
+        ring: Arc<Ring>,
+    ) -> io::Result<Running> {
+        let running = self.place(dir, Some(ring));
+        self.follow(&running.capture)?;
+        Ok(running)
+    }
+
+    /// The captures that are only watched: what each holds on the disk now, and how much of the stream that is.
+    pub(crate) fn watched(&self) -> Vec<serde_json::Value> {
+        let running: Vec<_> = self.state().running.values().cloned().collect();
+        let watched = running.iter().filter_map(|c| {
+            let ring = c.ring.as_ref()?;
+            let seconds = c.view().window.held() / 1_000_000;
+            Some(serde_json::json!({ "capture": c.name, "bytes": ring.used(), "seconds": seconds }))
+        });
+        watched.collect()
+    }
+
+    /// How far back a reader can begin.
+    pub(crate) fn window(&self) -> Duration {
+        Duration::from_micros(self.window.unsigned_abs())
+    }
+
+    fn place(self: &Arc<Self>, dir: &Path, ring: Option<Arc<Ring>>) -> Running {
         let name = dir.file_name().unwrap_or_default();
         let capture = Arc::new(Capture {
             name: name.to_string_lossy().into_owned(),
@@ -211,6 +261,8 @@ impl Live {
             drm: AtomicBool::new(false),
             unsupported: AtomicBool::new(false),
             over: AtomicBool::new(false),
+            ended: std::sync::OnceLock::new(),
+            ring,
             view: Mutex::new(View::new(self.window)),
             news: Condvar::new(),
             followed: AtomicBool::new(false),
@@ -294,7 +346,8 @@ impl Live {
             follow(&capture, || {
                 // Decided under the lock `open` holds, so no new token finds a thread that is about to go.
                 let state = live.state();
-                let wanted = capture.over.load(Ordering::SeqCst)
+                let wanted = capture.ring.is_some()
+                    || capture.over.load(Ordering::SeqCst)
                     || state
                         .grants
                         .iter()
@@ -380,6 +433,7 @@ impl Live {
         grant.readers.fetch_add(1, Ordering::SeqCst);
         Ok(Reader {
             all: &self.readers,
+            after_end: self.after_end,
             grant: Arc::clone(grant),
         })
     }
@@ -573,6 +627,7 @@ fn parse(head: &[u8], port: u16) -> Result<Asked, Status> {
 /// One that reads: its place and the token it came with.
 struct Reader<'a> {
     all: &'a AtomicUsize,
+    after_end: Duration,
     grant: Arc<Grant>,
 }
 
@@ -594,7 +649,10 @@ struct Gone;
 impl Reader<'_> {
     fn may_go_on(&self) -> bool {
         let capture = &self.grant.capture;
-        !self.grant.revoked.load(Ordering::SeqCst) && capture.refusal().is_none()
+        let ended = capture.ended.get().filter(|_| capture.ring.is_some());
+        !self.grant.revoked.load(Ordering::SeqCst)
+            && capture.refusal().is_none()
+            && ended.is_none_or(|ended| ended.elapsed() < self.after_end)
     }
 
     /// Sends the stream: one section, from a place `back` behind the newest media. It ends where the section does, when
@@ -645,7 +703,8 @@ impl Reader<'_> {
                     if broken.contains(&s.sb) && !s.sync {
                         continue;
                     }
-                    let media = crate::follow::read_at(&capture.dir, s.sb, s.part, s.offset, s.len)
+                    let media = capture
+                        .read(s.sb, s.part, s.offset, s.len)
                         .ok()
                         .and_then(|bytes| joined.segment(s.sb, &bytes, s.tso, &mut number).ok());
                     if let Some(media) = media {
@@ -734,8 +793,8 @@ impl Reader<'_> {
                     let view = capture.view();
                     let behind = matches!(view.window.read(at), Place::Behind);
                     // After the end nothing moves the window any more.
-                    let over =
-                        view.done && stuck.get_or_insert_with(Instant::now).elapsed() > AFTER_END;
+                    let over = view.done
+                        && stuck.get_or_insert_with(Instant::now).elapsed() > self.after_end;
                     drop(view);
                     if behind || over {
                         return Err(Gone);

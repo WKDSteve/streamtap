@@ -208,6 +208,105 @@ impl Client {
 
 const SOON: Duration = Duration::from_secs(5);
 
+/// The files of the captures that are only watched.
+fn watched_files(out: &Path) -> Vec<String> {
+    let Ok(folders) = std::fs::read_dir(out.join("live")) else {
+        return Vec::new();
+    };
+    let files = folders.flatten().map(|f| std::fs::read_dir(f.path()));
+    files
+        .flat_map(|d| d.expect("a folder").flatten())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// A sink that is killed while something is only watched leaves none of the media, and the next one clears away the
+/// title and the address.
+#[test]
+fn a_killed_sink_leaves_no_media_of_what_was_only_watched() {
+    let mut sink = Sink::start("killed", &[]);
+    let mut c = sink.connect();
+    assert!(c.handshake());
+    c.message(
+        &format!(
+            r#"{{"type":"hello","token":"{TOKEN}","session":"s1","url":"http://x.invalid/","title":"t","keep":false}}"#
+        ),
+        b"",
+    );
+    // The sink says that it knows what that means, before any media.
+    let mut answer = [0u8; 256];
+    let n = c.s.read(&mut answer).expect("an answer");
+    let answer = String::from_utf8_lossy(&answer[2..n]);
+    assert!(
+        answer.contains(r#""keep":false"#) && answer.contains(r#""t":"hello""#),
+        "{answer}"
+    );
+    c.message(
+        r#"{"type":"segment","sb":1,"seq":1,"mime":"video/mp4","kind":"mp4","isInit":false,"tfdt":0,"timescale":1000,"len":8}"#,
+        &streamtap_testkit::moof(0),
+    );
+    let index = || {
+        let live = std::fs::read_dir(sink.out.join("live")).expect("live");
+        let folder = live.flatten().next().expect("a capture").path();
+        std::fs::read_to_string(folder.join("index.jsonl")).unwrap_or_default()
+    };
+    let end = Instant::now() + SOON;
+    while index().is_empty() {
+        assert!(Instant::now() < end, "the media was not written");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(sink.written(), ["live"], "nothing among the captures");
+    sink.child.kill().expect("kill");
+    sink.child.wait().expect("over");
+    let end = Instant::now() + SOON;
+    let left = loop {
+        let mut left = watched_files(&sink.out);
+        left.sort();
+        if !left.iter().any(|f| f.starts_with('m')) || Instant::now() > end {
+            break left;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(left, ["index.jsonl", "lock", "session.json"]);
+    let sweep = || {
+        let done = Command::new(env!("CARGO_BIN_EXE_streamtap-sink"))
+            .args(["sweep", "--out"])
+            .arg(&sink.out)
+            .output()
+            .expect("the sink runs");
+        assert!(done.status.success());
+        String::from_utf8_lossy(&done.stderr).into_owned()
+    };
+    // The next one, on the same folder.
+    let mut next = Command::new(env!("CARGO_BIN_EXE_streamtap-sink"))
+        .args(["serve", "--token", TOKEN, "--port", "0", "--out"])
+        .arg(&sink.out)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start the sink");
+    let mut said = String::new();
+    BufReader::new(next.stdout.take().expect("stdout"))
+        .read_line(&mut said)
+        .expect("a line");
+    assert!(said.contains("ws://127.0.0.1:"), "{said}");
+    let end = Instant::now() + SOON;
+    while !sink.written().is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(sink.written(), [""; 0]);
+    let _ = next.kill();
+    let _ = next.wait();
+    // Without a next one it is a command.
+    let folder = sink.out.join("live/1_a-watch");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("session.json"), r#"{"keep":false}"#).expect("file");
+    std::fs::write(folder.join("lock"), "").expect("file");
+    assert!(sweep().contains("1_a-watch: cleared away"));
+    assert_eq!(sink.written(), [""; 0]);
+    assert_eq!(sweep(), "", "nothing there is no error");
+}
+
 fn no_session(sink: &Sink) {
     assert_eq!(
         sink.written(),

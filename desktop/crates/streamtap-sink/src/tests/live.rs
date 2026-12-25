@@ -146,6 +146,195 @@ impl Watched {
     }
 }
 
+/// Second `i` of the fixtures, which are played over and over: each time further on.
+fn again(w: &mut Watched, i: usize) {
+    for (sb, file) in [(PICTURE, "switch-low.mp4"), (SOUND, "switch-audio.mp4")] {
+        let (init, media) = fragments(file);
+        let scale = *trak_timescales(&init).values().next().expect("one track");
+        let (round, fragment) = (i / media.len(), i % media.len());
+        #[allow(clippy::cast_precision_loss)]
+        let h = SegmentHeader {
+            tso: Some((round * media.len()) as f64),
+            tso_set: true,
+            ..Watched::header(sb, scale, Some(fragment))
+        };
+        write(&mut w.s, &h, &media[fragment]);
+    }
+}
+
+/// A capture that is only watched, with small files that close at once.
+fn only_watched(name: &str, live: &Arc<Live>, budget: &Arc<Budget>) -> (Watched, TestDir) {
+    let out = temp_dir(name);
+    let opening = Opening {
+        watched: Some(live.window()),
+        ..opening("test")
+    };
+    let mut s = Session::open(&out, opening, budget, &refusals())
+        .expect("session")
+        .expect("within budget");
+    let ring = Arc::get_mut(s.ring.as_mut().expect("a ring")).expect("nobody else has it");
+    ring.file_bytes = 1;
+    let running = live.enter_watched(&s.dir, Arc::clone(s.ring.as_ref().expect("a ring")));
+    s.live = Some(running.expect("it is followed"));
+    let name = s.dir.file_name().expect("a name").to_string_lossy();
+    let name = name.into_owned();
+    let w = Watched {
+        // The folder goes with the session, not with the test.
+        s: TestSession {
+            s,
+            _dir: temp_dir(&format!("{name}-none")),
+        },
+        live: Arc::clone(live),
+        name,
+    };
+    (w, out)
+}
+
+/// The names in `<out>/live`, and the files in the folders there.
+fn on_disk(out: &Path) -> Vec<String> {
+    let names = |dir: &Path| -> Vec<PathBuf> {
+        fs::read_dir(dir).map_or_else(|_| Vec::new(), |d| d.flatten().map(|e| e.path()).collect())
+    };
+    let folders = names(&out.join("live"));
+    let files = folders.iter().flat_map(|f| names(f));
+    let all: Vec<PathBuf> = files.chain(folders.iter().cloned()).collect();
+    all.iter()
+        .map(|p| {
+            p.file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+/// Only the window lies on the disk, however long it runs, and whoever watches gets everything in order.
+#[test]
+fn what_is_only_watched_holds_the_window_and_leaves_nothing() {
+    let live = Live::new(Duration::from_secs(10));
+    let budget = budget(16 * GIB, 64 * GIB);
+    let (mut w, out) = only_watched("watch-window", &live, &budget);
+    let meta = fs::read_to_string(w.s.dir.join("session.json")).expect("session.json");
+    assert!(meta.contains("\"keep\": false"), "{meta}");
+    w.begin();
+    let mut reader = None;
+    let ring = Arc::clone(w.s.ring.as_ref().expect("a ring"));
+    let mut most = 0;
+    for i in 0..90 {
+        again(&mut w, i);
+        if i == 2 {
+            let mut http = w.watch("?back=60");
+            reader = Some(std::thread::spawn(move || http.rest()));
+        }
+        std::thread::sleep(Duration::from_millis(40));
+        most = most.max(live.watched()[0]["seconds"].as_i64().expect("a number"));
+    }
+    assert_eq!(most, 10);
+    // Two tracks with ten seconds in the window, each second in a file, and what the order still holds.
+    until("the old media to go", || ring.files() <= 2 * 12);
+    assert!(ring.files() >= 2 * 10, "{}", ring.files());
+    let held = &live.watched()[0];
+    assert_eq!(held["capture"], w.name);
+    assert_eq!(held["bytes"], ring.used());
+    assert_eq!(budget.total_used.load(Ordering::SeqCst), ring.used());
+    // A reader from now on begins inside the window, with the init that came long ago.
+    let mut late = w.watch("?back=600");
+    let first = seconds(&late.chunks(2), 1)[0];
+    assert!((78..=80).contains(&first), "{first}");
+    drop(late);
+    w.s.finish();
+    let Watched { s, .. } = w;
+    let dir = s.dir.clone();
+    drop(ring);
+    drop(s);
+    // The reader gets the rest, all of it was in order, and with the reader the last of it goes.
+    let got = reader.expect("a reader").join().expect("the end is said");
+    assert_eq!(seconds(&got, 1), (0..90).collect::<Vec<u64>>());
+    until("the folder to go", || !dir.exists());
+    assert_eq!(on_disk(&out), [""; 0]);
+    until("the room to come back", || {
+        budget.total_used.load(Ordering::SeqCst) == 0
+    });
+}
+
+/// Without a reader it runs on and holds no more than that either; a page that goes back gets it again.
+#[test]
+fn what_is_only_watched_needs_nobody_and_takes_the_same_media_twice() {
+    let live = Live::new(Duration::from_secs(5));
+    let budget = budget(16 * GIB, 64 * GIB);
+    let (mut w, _out) = only_watched("watch-alone", &live, &budget);
+    w.begin();
+    for i in 0..40 {
+        again(&mut w, i);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    let ring = Arc::clone(w.s.ring.as_ref().expect("a ring"));
+    until("the old media to go", || ring.files() <= 2 * 7);
+    assert_eq!(live.address(), None, "nobody can read");
+    for i in 0..4 {
+        again(&mut w, i);
+    }
+    assert_eq!((w.s.tracks[&1].dupes, w.s.seen_total), (0, 0));
+    until("the way back", || {
+        let mut http = w.watch("?back=60");
+        seconds(&http.chunks(2), 1) == [0]
+    });
+}
+
+/// With less room than the window needs the window is shorter, and nobody is sent to media that is gone.
+#[test]
+fn what_is_only_watched_with_little_room_has_a_shorter_window() {
+    let live = Live::new(Duration::from_mins(10));
+    let sizes = ["switch-low.mp4", "switch-audio.mp4"].map(|f| {
+        let (_, media) = fragments(f);
+        media.iter().map(Vec::len).max().expect("media") as u64
+    });
+    // Each second in two files, and room for about six of them.
+    let room = 6 * (sizes[0] + sizes[1] + 2 * PART_FILE_COST);
+    let (mut w, _out) = only_watched("watch-room", &live, &budget(room, 64 * GIB));
+    w.begin();
+    for i in 0..30 {
+        again(&mut w, i);
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    until("the window to follow", || {
+        let mut http = w.watch("?back=600");
+        let first = seconds(&http.chunks(2), 1)[0];
+        let held = live.watched()[0]["seconds"].as_i64().expect("a number");
+        (20..29).contains(&first) && held <= 8
+    });
+}
+
+/// The media goes a while after the end, also when somebody would still like to have it.
+#[test]
+fn a_reader_of_what_is_only_watched_has_a_limit_after_the_end() {
+    let mut live = Live::new(WINDOW);
+    Arc::get_mut(&mut live).expect("new").after_end = Duration::from_millis(1000);
+    let (mut w, out) = only_watched("watch-end", &live, &budget(16 * GIB, 64 * GIB));
+    w.init(PICTURE, "switch-low.mp4");
+    let (init, media) = fragments("switch-low.mp4");
+    let scale = *trak_timescales(&init).values().next().expect("one track");
+    let mut big = media[0].clone();
+    let (_, s, _) = *boxes_in(&big, 0, big.len()).last().expect("mdat");
+    big.resize(s + (8 << 20), 0);
+    let len = u32::try_from(big.len() - s + 8).expect("size");
+    big[s - 8..s - 4].copy_from_slice(&len.to_be_bytes());
+    for i in 0..6 {
+        write(&mut w.s, &Watched::header(1, scale, Some(i)), &big);
+    }
+    let all = 6 * big.len();
+    let mut http = w.watch("?back=60");
+    drop(w);
+    // It reads slowly but steadily and would get everything in the end.
+    let (mut some, mut got) = (vec![0; 256 * 1024], 0);
+    while let Ok(n @ 1..) = http.stream.read(&mut some) {
+        got += n;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(got < all * 3 / 4, "it is let go, after {got} of {all}");
+    until("the folder to go", || on_disk(&out).is_empty());
+}
+
 /// The track and the time of each fragment of a chunk, in ticks.
 fn times(chunk: &[u8]) -> Vec<(u32, u64)> {
     let mut out = Vec::new();

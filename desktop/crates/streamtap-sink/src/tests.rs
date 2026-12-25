@@ -472,13 +472,21 @@ fn budget(per_session: u64, total_max: u64) -> Arc<Budget> {
     })
 }
 
+/// A session that is kept.
+fn opening(id: &str) -> Opening<'_> {
+    Opening {
+        id,
+        url: "u",
+        title: "t",
+        watched: None,
+    }
+}
+
 fn session(name: &str) -> TestSession {
     let dir = temp_dir(name);
     let s = Session::open(
         &dir,
-        "test",
-        "u",
-        "t",
+        opening("test"),
         &budget(16 * GIB, 64 * GIB),
         &refusals(),
     )
@@ -495,7 +503,7 @@ fn refusals() -> Arc<Refusals> {
 /// with the others (one sink process).
 fn session_with(name: &str, id: &str, refusals: &Arc<Refusals>) -> TestSession {
     let dir = temp_dir(name);
-    let s = Session::open(&dir, id, "u", "t", &budget(16 * GIB, 64 * GIB), refusals)
+    let s = Session::open(&dir, opening(id), &budget(16 * GIB, 64 * GIB), refusals)
         .expect("session")
         .expect("within budget");
     TestSession { s, _dir: dir }
@@ -643,7 +651,7 @@ fn overflow_of_an_init_over_the_budget_counts_as_skipped() {
     let used = probe.bytes_total;
     let dir = temp_dir("overflowbudget");
     let shared = budget(used + PART_FILE_COST - 1, 64 * GIB);
-    let s = Session::open(&dir, "test", "u", "t", &shared, &refusals())
+    let s = Session::open(&dir, opening("test"), &shared, &refusals())
         .expect("session")
         .expect("within budget");
     let mut s = TestSession { s, _dir: dir };
@@ -1007,7 +1015,7 @@ fn encrypted_continuation_of_a_split_init_is_refused() {
 #[test]
 fn session_budget_counts_index_lines_and_stops_for_good() {
     let out = temp_dir("cap");
-    let mut s = Session::open(&out, "test", "u", "t", &budget(9000, 64 * GIB), &refusals())
+    let mut s = Session::open(&out, opening("test"), &budget(9000, 64 * GIB), &refusals())
         .expect("session")
         .expect("within budget");
     write(&mut s, &seg(1, true, None, None), b"INIT");
@@ -1035,7 +1043,7 @@ fn process_budget_is_shared_by_sessions() {
     let shared = budget(16 * GIB, 20_000);
     let open = |name: &str| {
         let dir = temp_dir(name);
-        let s = Session::open(&dir, name, "u", "t", &shared, &refusals())
+        let s = Session::open(&dir, opening(name), &shared, &refusals())
             .expect("session")
             .expect("within budget");
         TestSession { s, _dir: dir }
@@ -1052,7 +1060,7 @@ fn process_budget_is_shared_by_sessions() {
     assert!(a.stopped || b.stopped);
     // A spent process budget opens no further directory.
     let out = temp_dir("tot-c");
-    let c = Session::open(&out, "c", "u", "t", &shared, &refusals()).expect("no io error");
+    let c = Session::open(&out, opening("c"), &shared, &refusals()).expect("no io error");
     assert!(c.is_none());
     assert_eq!(
         fs::read_dir(&out).expect("dir").count(),
@@ -2136,10 +2144,10 @@ fn track_count_is_bounded() {
 #[test]
 fn sessions_never_share_a_directory() {
     let out = temp_dir("dirs");
-    let a = Session::open(&out, "same", "u", "t", &budget(GIB, GIB), &refusals())
+    let a = Session::open(&out, opening("same"), &budget(GIB, GIB), &refusals())
         .expect("a")
         .expect("within budget");
-    let b = Session::open(&out, "same", "u", "t", &budget(GIB, GIB), &refusals())
+    let b = Session::open(&out, opening("same"), &budget(GIB, GIB), &refusals())
         .expect("b")
         .expect("within budget");
     assert_ne!(a.dir, b.dir);
@@ -2178,7 +2186,7 @@ fn a_capture_never_has_an_index_before_it_has_a_session_file() {
     let mut kept = Vec::new();
     for n in 0..400 {
         kept.push(
-            Session::open(&out, &format!("s{n}"), "u", "t", &budget, &refusals)
+            Session::open(&out, opening(&format!("s{n}")), &budget, &refusals)
                 .expect("open")
                 .expect("within budget"),
         );
@@ -2200,9 +2208,11 @@ fn session_json_says_open_until_the_session_is_dropped() {
     };
     let s = Session::open(
         &out,
-        "sid",
-        "https://x/v",
-        "T",
+        Opening {
+            url: "https://x/v",
+            title: "T",
+            ..opening("sid")
+        },
         &budget(GIB, GIB),
         &refusals(),
     )
@@ -2234,9 +2244,11 @@ fn the_end_is_recorded_although_a_reader_blocks_the_rename() {
     let out = temp_dir("endblocked");
     let s = Session::open(
         &out,
-        "sid",
-        "https://x/v",
-        "T",
+        Opening {
+            url: "https://x/v",
+            title: "T",
+            ..opening("sid")
+        },
         &budget(GIB, GIB),
         &refusals(),
     )
