@@ -35,7 +35,7 @@ pub struct BufferView {
     pub gaps: Option<Vec<(i64, i64)>>,
 }
 
-fn micros(ticks: i128, timescale: u32) -> i64 {
+pub(crate) fn micros(ticks: i128, timescale: u32) -> i64 {
     let us = ticks * 1_000_000 / i128::from(timescale.max(1));
     i64::try_from(us.clamp(i128::from(i64::MIN), i128::from(i64::MAX))).expect("clamped")
 }

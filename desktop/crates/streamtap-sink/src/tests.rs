@@ -2976,3 +2976,105 @@ fn a_joined_input_is_held_to_mp4_pieces() {
         .any(|w| w[0] == "-format_whitelist" && w[1] == "concat,mov"));
     assert!(!args[1].iter().any(|a| a == "-format_whitelist"));
 }
+
+/// What a reader of the live stream gets from the capture in `dir`: a file per section.
+fn live_sections(dir: &Path) -> Vec<Vec<u8>> {
+    use streamtap_core::join::{join, starts_with_key, Joined};
+    use streamtap_core::live::{Next, Order, Segment};
+
+    let bytes = |sb: u32, part: u32, offset: u64, len: u64| {
+        let file = fs::read(dir.join(format!("sb{sb}.p{part}.bin"))).expect("part");
+        let at = usize::try_from(offset).expect("offset");
+        file[at..at + usize::try_from(len).expect("len")].to_vec()
+    };
+    let mut inits: HashMap<(u32, u32), Vec<u8>> = HashMap::new();
+    let mut offsets = HashMap::new();
+    let mut order = Order::default();
+    let mut nexts = Vec::new();
+    for row in mux_rows(dir) {
+        let read = bytes(row.sb, row.part, row.offset, row.len);
+        if row.is_init {
+            order.init(row.sb, row.ms, row.part);
+            inits.insert((row.sb, row.part), read);
+            continue;
+        }
+        let sync = starts_with_key(&inits[&(row.sb, row.part)], &read);
+        order.push(Segment::of_row(&row, sync).expect("a segment"), 0);
+        offsets.insert((row.sb, row.part, row.offset), row.tso);
+    }
+    // Everything is there and nothing waits for more.
+    while let Some(next) = order.next(streamtap_core::live::WAIT_MS) {
+        nexts.push(next);
+    }
+    let mut sections: Vec<Vec<u8>> = Vec::new();
+    let mut joined: Option<Joined> = None;
+    let mut number = 1;
+    for next in nexts {
+        match next {
+            Next::Section(parts) => {
+                let tracks: Vec<(u32, &[u8])> = parts
+                    .iter()
+                    .map(|(sb, part)| (*sb, inits[&(*sb, *part)].as_slice()))
+                    .collect();
+                let new = join(&tracks).expect("joins");
+                sections.push(new.init.clone());
+                joined = Some(new);
+            }
+            Next::Gap { .. } => {}
+            Next::Media(s) => {
+                let tso = offsets[&(s.sb, s.part, s.offset)];
+                let read = bytes(s.sb, s.part, s.offset, s.len);
+                let joined = joined.as_ref().expect("a section first");
+                let media = joined.segment(s.sb, &read, tso, &mut number).expect("fits");
+                sections.last_mut().expect("a section").extend(media);
+            }
+        }
+    }
+    sections
+}
+
+/// The live stream of real media, read by ffmpeg: every picture is the one of its source, in order, and the sound is
+/// there from beginning to end. The quality changes after 3 s; that is a new section.
+#[test]
+fn a_player_reads_the_live_stream_of_two_buffers() {
+    if !have_ffmpeg("a_player_reads_the_live_stream_of_two_buffers") {
+        return;
+    }
+    let s = switched_capture(
+        "live-stream",
+        &[
+            &[("switch-low.mp4", 0, 3), ("switch-high.mp4", 3, 8)],
+            &[("switch-audio.mp4", 0, 8)],
+        ],
+    );
+    let sections = live_sections(&s.dir);
+    assert_eq!(sections.len(), 2);
+    let source = |name: &str| {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures");
+        pictures(&fixtures.join(name))
+    };
+    let (low, high) = (source("switch-low.mp4"), source("switch-high.mp4"));
+    let split = low.iter().filter(|(ms, _)| *ms < 3_000).count();
+    assert!(split > 0 && split < high.len());
+    let hashes = |list: &[(i64, String)]| list.iter().map(|p| p.1.clone()).collect::<Vec<_>>();
+    for (i, (section, want)) in (0..).zip(sections.iter().zip([&low[..split], &high[split..]])) {
+        let file = s.dir.join(format!("live{i}.mp4"));
+        fs::write(&file, section).expect("write");
+        let got = pictures(&file);
+        assert_eq!(hashes(&got), hashes(want), "section {i}");
+        assert!(got.windows(2).all(|w| w[0].0 < w[1].0), "section {i}");
+        let name = file.to_str().expect("a path of a test");
+        let sound = ffmpeg_stdout(&[
+            "-v", "error", "-i", name, "-map", "0:a", "-f", "framemd5", "-",
+        ]);
+        let packets = sound.lines().filter(|l| !l.starts_with('#')).count();
+        // 48 kHz in frames of 1024, about 47 a second.
+        let seconds = [3, 5][i];
+        assert!(
+            packets.abs_diff(seconds * 47) < 60,
+            "section {i}: {packets}"
+        );
+    }
+}
