@@ -159,6 +159,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo audit --deny warnings     # cargo install cargo-audit
 cargo deny check                # cargo install cargo-deny; policy in desktop/deny.toml
+node scripts/test-sink-live.mjs      # against the sink of this build
+node scripts/test-tailnet-live.mjs
 cd ..
 git ls-files -z 'extension/*.js' 'extension/*.mjs' 'desktop/scripts/*.mjs' 'desktop/crates/streamtap-app/ui/*.js' | xargs -0 -n1 node --check
 node extension/scripts/test-hook.mjs
@@ -166,14 +168,27 @@ node extension/scripts/test-content.mjs
 node extension/scripts/test-pairing.mjs
 node extension/scripts/test-watch.mjs           # a tab that is only watched: nothing leaves before the sink promised to keep nothing
 node extension/scripts/test-timers.mjs           # every setTimeout of the shipped code says why it waits
+node extension/scripts/test-source-policy.mjs
+node extension/scripts/test-firefox.mjs
+node extension/scripts/test-file-target.mjs
+node extension/scripts/test-fmp4-mux.mjs
+node extension/scripts/test-baseline.mjs
+node extension/scripts/test-popup.mjs
+node extension/scripts/test-tailnet.mjs
 node desktop/scripts/test-sink-link.mjs
 node desktop/scripts/test-app-ui.mjs
 node desktop/scripts/test-check-recording.mjs    # the recording checker against lavfi recordings (ffmpeg; exit 3 = skip)
 python -m unittest discover tools
 python tools/check-control-chars.py
+python tools/check-release-kit-copy.py
+python tools/check-process-starts.py
+python tools/check-color-literals.py --root desktop/crates/streamtap-app/ui --tokens desktop/crates/streamtap-app/ui/palette.css
+python tools/check-size.py
 python tools/check-workflows.py --online          # pins, runners, drafts only
 actionlint                                        # syntax and expressions; winget install rhysd.actionlint
 pnpm --dir tools/page-check install --frozen-lockfile; node tools/page-check.mjs tools/page-check/node_modules   # axe, light and dark: the page of the app and the popup of the extension
+pnpm --dir tools/page-check lint:css
+pnpm --dir tools/page-check lint:legacy
 pwsh -NoProfile -File scripts/test-release.ps1   # the release zip: contents, checksums; with -AppExe <a built streamtap-app.exe> also install and uninstall in temp places (not in a Claude session)
 Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error, Warning   # PSScriptAnalyzer 1.24.0
 ```
