@@ -58,6 +58,21 @@ impl Http {
         (0..n).map(|_| self.chunk().expect("a chunk")).collect()
     }
 
+    /// Nothing comes for a moment, no end either: the answer is still open.
+    fn is_silent(&mut self) -> bool {
+        let wait =
+            |stream: &TcpStream, ms| stream.set_read_timeout(Some(Duration::from_millis(ms)));
+        wait(self.stream.get_ref(), 300).expect("timeout");
+        let got = self.stream.fill_buf().map(<[u8]>::len);
+        wait(self.stream.get_ref(), 20_000).expect("timeout");
+        got.is_err_and(|e| {
+            matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            )
+        })
+    }
+
     /// All up to the end that was said.
     fn rest(&mut self) -> Vec<Vec<u8>> {
         std::iter::from_fn(|| Some(self.chunk().expect("the end is said")))
@@ -573,6 +588,35 @@ fn a_change_of_the_quality_ends_the_answer() {
     let high = next.chunks(5);
     assert_ne!(got[0], high[0], "another init");
     assert_eq!(seconds(&high, 1), [2, 3]);
+}
+
+/// Between two sections there is no moment without an answer: the old one goes on until the first segment of the next is
+/// there, and who asks meanwhile gets the old one as well.
+#[test]
+fn between_two_sections_there_is_always_an_answer() {
+    let mut w = Watched::new("live-between", Live::new(WINDOW));
+    w.begin();
+    w.both(0..2);
+    let (port, token) = w.open();
+    let target = format!("{}?back=60", w.name);
+    let mut http = Http::get(port, &target, &token);
+    let old = http.chunks(5);
+    // The page changes the quality, but nothing of the new one came yet.
+    w.init(PICTURE, "switch-high.mp4");
+    assert!(http.is_silent(), "the answer stays open");
+    let mut meanwhile = Http::get(port, &target, &token);
+    assert_eq!(meanwhile.status, 200, "{}", meanwhile.head);
+    assert_eq!(meanwhile.chunks(5), old);
+
+    w.media((PICTURE, "switch-high.mp4", 2..3));
+    w.media((SOUND, "switch-audio.mp4", 2..3));
+    assert_eq!(http.rest().len(), 0, "nothing of the new one in the old");
+    // Asked right after the end, without a pause.
+    let mut next = Http::get(port, &target, &token);
+    assert_eq!(next.status, 200, "{}", next.head);
+    let high = next.chunks(2);
+    assert_ne!(high[0], old[0], "another init");
+    assert_eq!(meanwhile.rest().len(), 0);
 }
 
 /// A jump forward is a gap in the time; the answer goes on.
