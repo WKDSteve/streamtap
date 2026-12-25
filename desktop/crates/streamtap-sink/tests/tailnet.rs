@@ -731,6 +731,45 @@ fn a_trickled_head_gets_no_second_deadline() {
     assert_eq!(sink.captures(), Vec::<String>::new());
 }
 
+/// A phone paired before an update of appkit goes on without pairing again. The list is one a sink with appkit 0.114.0
+/// wrote (the key is the invented one of `Device::key(9)`); the sink of today logs the phone in, writes the list anew
+/// with its last use, and its next start takes that one too.
+#[test]
+fn a_phone_paired_with_appkit_0_114_logs_in_without_pairing_again() {
+    let dir = std::env::temp_dir().join(format!(
+        "streamtap-tailnet-test-{}-older-list",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let list = dir.join("devices.json");
+    let written = include_str!("data/devices-appkit-0.114.json");
+    std::fs::write(&list, written).unwrap();
+    let before: Value = serde_json::from_str(written).unwrap();
+    let (key, public) = Device::key(9);
+    assert_eq!(before["devices"][0]["key"], public.as_str());
+    let phone = Device {
+        key,
+        id: before["devices"][0]["id"].as_str().unwrap().to_owned(),
+        hub: before["hub"].as_str().unwrap().to_owned(),
+    };
+    for start in ["older-1", "older-2"] {
+        let sink = Sink::start(
+            start,
+            &["--tailnet", NAME, "--devices", list.to_str().unwrap()],
+        );
+        assert_eq!(phone.login(&sink).0["type"], "ok", "{start}");
+        let mut now: Value =
+            serde_json::from_str(&std::fs::read_to_string(&list).unwrap()).unwrap();
+        assert!(
+            now["devices"][0]["last_used"].as_u64() > before["devices"][0]["last_used"].as_u64()
+        );
+        now["devices"][0]["last_used"] = before["devices"][0]["last_used"].clone();
+        assert_eq!(now, before, "{start}: nothing else changed");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_broken_list_of_devices_stops_the_start() {
     let dir = std::env::temp_dir().join(format!(
