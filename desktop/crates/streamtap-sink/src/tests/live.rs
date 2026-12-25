@@ -305,6 +305,33 @@ fn what_is_only_watched_with_little_room_has_a_shorter_window() {
     });
 }
 
+/// A format without a live stream is not piled up either, although nobody can watch it.
+#[test]
+fn what_is_only_watched_lets_go_of_a_format_it_cannot_play() {
+    let live = Live::new(Duration::from_secs(5));
+    let (mut w, _out) = only_watched("watch-webm", &live, &budget(16 * GIB, 64 * GIB));
+    let ring = Arc::clone(w.s.ring.as_ref().expect("a ring"));
+    let write = |w: &mut Watched, at: Option<usize>, bytes: &[u8]| {
+        let h = SegmentHeader {
+            kind: "webm".into(),
+            mime: "video/webm".into(),
+            ..Watched::header(PICTURE, 1000, at)
+        };
+        write(&mut w.s, &h, bytes);
+    };
+    write(&mut w, None, b"\x1a\x45\xdf\xa3\x80");
+    for i in 0..40 {
+        write(
+            &mut w,
+            Some(i),
+            &[&b"\x1f\x43\xb6\x75\x84"[..], &[0; 4]].concat(),
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(w.s.tracks[&PICTURE].segments, 41, "all of it came");
+    until("the old media to go", || ring.files() <= 8);
+}
+
 /// The media goes a while after the end, also when somebody would still like to have it.
 #[test]
 fn a_reader_of_what_is_only_watched_has_a_limit_after_the_end() {

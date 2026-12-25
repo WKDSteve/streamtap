@@ -23,8 +23,8 @@ const MOST: u64 = 4 * 1024 * 1024 * 1024;
 const FILE_BYTES: u64 = 32 * 1024 * 1024;
 /// Pieces of inits, of all tracks: a page can send them one byte at a time.
 const MAX_INIT_SPANS: usize = 10_000;
-/// Most of a `session.json` that is read when clearing up.
-const MAX_META: u64 = 64 * 1024;
+/// Most of a `session.json` that is read when clearing up: address and title come in a header of up to 64 KiB.
+const MAX_META: u64 = 256 * 1024;
 
 /// The first bytes that are still needed, or the end of what was read, per (`SourceBuffer`, part).
 pub(crate) type Places = HashMap<(u32, u32), u64>;
@@ -797,6 +797,8 @@ mod tests {
         let half = live.join("3_a-watch");
         fs::create_dir(&half).expect("folder");
         fs::write(half.join("lock"), "").expect("file");
+        let long = format!(r#"{{"keep":false,"title":"{}"}}"#, "x".repeat(MAX_HEADER));
+        let long = leftover(&live, "12_a-watch", &long);
         // All of these stay, with everything in them.
         let kept = leftover(&live, "4_a-watch", r#"{"keep":true}"#);
         let old = leftover(&live, "5_a-watch", r#"{"url":"u"}"#);
@@ -815,7 +817,7 @@ mod tests {
 
         assert_eq!(sweep_one(&busy), Err(Left::Busy), "nothing to complain of");
         sweep(&out);
-        for dir in [&gone, &empty, &half] {
+        for dir in [&gone, &empty, &half, &long] {
             assert!(!dir.exists(), "{}", dir.display());
         }
         let count = |dir: &Path| fs::read_dir(dir).expect("it stays").count();
