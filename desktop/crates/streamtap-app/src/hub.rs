@@ -30,7 +30,7 @@ use serde::Serialize;
 use streamtap_host::auth::{self, Role};
 use streamtap_host::framing::read_line;
 use streamtap_host::proto::{
-    clean_host, BridgeMsg, HostMsg, Pairing, SourceState, Sources, TabInfo, TabSource,
+    clean_host, BridgeMsg, HostMsg, Pairing, SourceState, Sources, TabInfo, TabSource, WatchState,
     ALLOWED_ORIGIN, BRIDGE_FILE, MAX_BRIDGE_LINE, MAX_SOURCE_HOSTS,
 };
 
@@ -92,6 +92,7 @@ impl Conn {
         self.approved = true;
         self.push(&HostMsg::state(Pairing::Approved));
         self.push(&HostMsg::credentials(creds.port, creds.token.expose()));
+        self.push(&HostMsg::watch());
         self.push(&HostMsg::sources(None));
     }
 
@@ -130,6 +131,10 @@ struct Inner {
 
 pub(crate) struct Hub(Mutex<Inner>);
 
+/// Why a tab cannot be only watched.
+pub(crate) const NO_WATCH: &str =
+    "the extension of this browser is too old to leave a tab only watched, it would be kept";
+
 #[derive(Serialize)]
 pub(crate) struct TabView {
     pub(crate) id: u32,
@@ -140,6 +145,8 @@ pub(crate) struct TabView {
     pub(crate) tapping: bool,
     pub(crate) active: bool,
     pub(crate) source: Option<TabSource>,
+    /// `None`: the extension cannot leave a tab only watched.
+    pub(crate) watch: Option<WatchState>,
 }
 
 #[derive(Serialize)]
@@ -486,8 +493,15 @@ impl Hub {
     /// Asks the browser of connection `id` to switch capture of `tab`. Only a
     /// tab that connection reported is accepted, and to switch on only one
     /// the extension would copy: a refusal here is better than a capture that
-    /// silently stays empty.
-    pub(crate) fn request_tap(&self, id: u64, tab: u32, on: bool) -> Result<(), String> {
+    /// silently stays empty. Without `keep` the tab is only watched, which an
+    /// extension that does not know it would not heed: it is refused there.
+    pub(crate) fn request_tap(
+        &self,
+        id: u64,
+        tab: u32,
+        on: bool,
+        keep: bool,
+    ) -> Result<(), String> {
         let mut g = self.lock();
         let c = g
             .conns
@@ -511,7 +525,14 @@ impl Hub {
         {
             return Err("the source group of this tab is locked (Settings, Sources)".into());
         }
-        c.push(&HostMsg::tap(tab, on));
+        if on && !keep {
+            if t.watch.is_none() {
+                return Err(NO_WATCH.into());
+            }
+            c.push(&HostMsg::tap_watched(tab));
+        } else {
+            c.push(&HostMsg::tap(tab, on));
+        }
         Ok(())
     }
 
@@ -566,6 +587,7 @@ impl Hub {
                             tapping: t.tapping,
                             active: t.active,
                             source: t.source.clone(),
+                            watch: t.watch,
                         })
                         .collect(),
                     sources: c.sources.clone(),
@@ -857,6 +879,7 @@ mod tests {
             tapping: false,
             active: true,
             source: None,
+            watch: None,
         }
     }
 
@@ -995,17 +1018,60 @@ mod tests {
             ],
         );
         let before = w.sent().len();
-        let locked = h.request_tap(id, 1, true).unwrap_err();
+        let locked = h.request_tap(id, 1, true, true).unwrap_err();
         assert!(locked.contains("locked"), "{locked}");
-        assert!(h.request_tap(id, 4, true).unwrap_err().contains("DRM"));
+        assert!(h
+            .request_tap(id, 4, true, true)
+            .unwrap_err()
+            .contains("DRM"));
         assert_eq!(w.sent().len(), before);
         // Switching off is always possible: the group may have been locked since.
-        h.request_tap(id, 1, false).unwrap();
-        h.request_tap(id, 2, true).unwrap();
-        h.request_tap(id, 3, true).unwrap();
+        h.request_tap(id, 1, false, true).unwrap();
+        h.request_tap(id, 2, true, true).unwrap();
+        h.request_tap(id, 3, true, true).unwrap();
         assert_eq!(w.sent().len(), before + 3);
         let shown = &h.view().connections[0].tabs[0];
         assert_eq!(shown.source.as_ref().unwrap().state, SourceState::Locked);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_tab_that_can_be_only_watched_is_asked_to() {
+        let (h, dir) = hub("watch");
+        let (id, w) = connect(&h);
+        hello(&h, id, "profile-aaaa");
+        assert!(!w.sent().contains(&HostMsg::watch()), "not paired");
+        h.decide(id, true).unwrap();
+        assert!(w.sent().contains(&HostMsg::watch()));
+        let with = |n, watch| TabInfo { watch, ..tab(n) };
+        let mut drm = with(4, Some(WatchState::Ready));
+        drm.drm = true;
+        let kept = with(2, Some(WatchState::Ready));
+        h.tabs(id, vec![tab(1), kept, with(3, Some(WatchState::Only)), drm]);
+        let before = w.sent().len();
+        assert_eq!(h.request_tap(id, 1, true, false), Err(NO_WATCH.into()));
+        assert!(h
+            .request_tap(id, 4, true, false)
+            .unwrap_err()
+            .contains("DRM"));
+        assert_eq!(w.sent().len(), before);
+        h.request_tap(id, 2, true, false).unwrap();
+        h.request_tap(id, 3, true, true).unwrap();
+        h.request_tap(id, 3, false, false).unwrap();
+        h.request_tap(id, 1, false, false).unwrap();
+        assert_eq!(
+            w.sent()[before..],
+            [
+                HostMsg::tap_watched(2),
+                HostMsg::tap(3, true),
+                HostMsg::tap(3, false),
+                HostMsg::tap(1, false)
+            ]
+        );
+        assert_eq!(
+            h.view().connections[0].tabs[2].watch,
+            Some(WatchState::Only)
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1019,7 +1085,7 @@ mod tests {
         // Its tab list is not kept either.
         h.tabs(id, vec![tab(1)]);
         assert!(h.view().connections[0].tabs.is_empty());
-        assert!(h.request_tap(id, 1, true).is_err());
+        assert!(h.request_tap(id, 1, true, true).is_err());
 
         h.decide(id, true).unwrap();
         assert!(w.has_credentials());
@@ -1144,10 +1210,16 @@ mod tests {
         hello(&h, id, "profile-aaaa");
         h.decide(id, true).unwrap();
         h.tabs(id, vec![tab(7)]);
-        assert!(h.request_tap(id, 8, true).is_err(), "a tab nobody reported");
-        h.request_tap(id, 7, true).unwrap();
+        assert!(
+            h.request_tap(id, 8, true, true).is_err(),
+            "a tab nobody reported"
+        );
+        h.request_tap(id, 7, true, true).unwrap();
         assert_eq!(*w.sent().last().unwrap(), HostMsg::tap(7, true));
-        assert!(h.request_tap(999, 7, true).is_err(), "unknown connection");
+        assert!(
+            h.request_tap(999, 7, true, true).is_err(),
+            "unknown connection"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -46,6 +46,9 @@ struct SinkProc {
     child: Child,
     /// Pid and start of the process, to tell its captures from leftovers.
     run: captures::SinkRun,
+    /// The program and the captures directory it was started with, to clear away after it (`sink::sweep`).
+    exe: PathBuf,
+    root: PathBuf,
     /// Ends the sink with the app, even when the app is killed hard.
     _job: Option<jobs::KillOnClose>,
 }
@@ -153,6 +156,7 @@ impl Inner {
             return;
         };
         if let Ok(Some(status)) = proc.child.try_wait() {
+            sink::sweep(&proc.exe, &proc.root);
             self.sink = None;
             self.crashed = Some(SinkExit {
                 code: status.code(),
@@ -185,6 +189,7 @@ impl Inner {
         if let Some(mut proc) = self.sink.take() {
             let _ = proc.child.kill();
             let _ = proc.child.wait();
+            sink::sweep(&proc.exe, &proc.root);
         }
         self.crashed = None;
     }
@@ -490,6 +495,8 @@ fn launch_sink_locked(shared: &AppState, g: &mut Inner, exe: &Path) -> CmdResult
     g.sink = Some(SinkProc {
         child,
         run,
+        exe: exe.to_path_buf(),
+        root,
         _job: job,
     });
     Ok(())
@@ -684,7 +691,13 @@ fn revoke_browser(shared: &AppState, instance: &str, sink_exe: Option<PathBuf>) 
 }
 
 #[tauri::command]
-async fn browser_tap(state: State<'_, AppState>, conn: u64, tab: u32, on: bool) -> CmdResult<()> {
+async fn browser_tap(
+    state: State<'_, AppState>,
+    conn: u64,
+    tab: u32,
+    on: bool,
+    keep: bool,
+) -> CmdResult<()> {
     let hub = {
         let mut g = state.lock();
         g.refresh_sink();
@@ -693,7 +706,24 @@ async fn browser_tap(state: State<'_, AppState>, conn: u64, tab: u32, on: bool) 
         }
         Arc::clone(&g.hub)
     };
-    hub.request_tap(conn, tab, on)
+    hub.request_tap(conn, tab, on, keep)
+}
+
+/// What the captures hold on the disk that are only watched.
+#[tauri::command]
+async fn watched(state: State<'_, AppState>) -> CmdResult<Vec<phones::Held>> {
+    phone_job(state, |shared| {
+        let (port, token) = {
+            let mut g = shared.lock();
+            g.refresh_sink();
+            if !g.sink_running() {
+                return Ok(Vec::new());
+            }
+            (g.settings.port, g.settings.token.clone())
+        };
+        phones::held(port, &token)
+    })
+    .await
 }
 
 /// Changes the source policy of one paired browser (its extension keeps it).
@@ -863,6 +893,7 @@ fn main() -> ExitCode {
             browser_revoke,
             browser_tap,
             browser_sources,
+            watched,
             phone_pair,
             phone_devices,
             phone_revoke,
@@ -1616,6 +1647,7 @@ mod tests {
         assert_eq!(creds["t"], "credentials");
         assert_eq!(creds["token"], token.expose());
         assert_eq!(creds["port"], st.lock().settings.port);
+        assert_eq!(next_frame(&rx), serde_json::json!({"t": "watch", "v": 1}));
         assert_eq!(
             next_frame(&rx),
             serde_json::json!({"t": "sources", "v": 1, "set": null})
@@ -1638,7 +1670,7 @@ mod tests {
 
         let tabs = serde_json::json!({"t": "tabs", "v": 1, "tabs": [
             {"id": 11, "title": "A video", "host": "video.example", "favicon": null,
-             "drm": false, "tapping": false, "active": true}]});
+             "drm": false, "tapping": false, "active": true, "watch": "ready"}]});
         stdin.write_all(&native_frame(&tabs)).unwrap();
         stdin.flush().unwrap();
         wait_for("the tab list", || {
@@ -1648,10 +1680,15 @@ mod tests {
                 .filter(|c| c.tabs.len() == 1)
                 .map(|_| ())
         });
-        hub.request_tap(conn.0, 11, true).unwrap();
+        hub.request_tap(conn.0, 11, true, true).unwrap();
         assert_eq!(
             next_frame(&rx),
             serde_json::json!({"t": "tap", "v": 1, "tab": 11, "on": true})
+        );
+        hub.request_tap(conn.0, 11, true, false).unwrap();
+        assert_eq!(
+            next_frame(&rx),
+            serde_json::json!({"t": "tap", "v": 1, "tab": 11, "on": true, "keep": false})
         );
 
         // Revoking ends the link: the extension is told, the host leaves.

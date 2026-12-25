@@ -40,7 +40,7 @@ none, the key of `api.json`.
 out while there is none. The app answers:
 
 ```json
-{"t":"hello","versions":[1],"version":1,"app":"0.1.0","capabilities":["sessions","control","events","captures","live"],"nonce":"2222222222222222222222222222222222222222222222222222222222222222","proof":"<64 hex digits>"}
+{"t":"hello","versions":[1],"version":1,"app":"0.1.0","capabilities":["sessions","control","events","captures","live","watch-only"],"nonce":"2222222222222222222222222222222222222222222222222222222222222222","proof":"<64 hex digits>"}
 ```
 
 A proof is the HMAC-SHA256, in lower-case hex, with the secret (its text as it stands, not decoded) as the key over
@@ -112,7 +112,7 @@ Every request has an `id`, a whole number of the program's choice, which the ans
 | `drm` | The session is DRM-protected. It is never captured, whatever is set. |
 | `locked` | The user locked the source group of the session. |
 | `not-live` | The capture is over, so it has no live stream (any more). |
-| `unsupported` | The live stream cannot carry this capture (see *Live stream*). |
+| `unsupported` | The live stream cannot carry this capture (see *Live stream*), or the browser's extension is too old to leave a tab only watched. |
 | `sink-stopped` | The sink does not run; the user starts it in the app. |
 | `failed` | It could not be done; `message` says why. |
 
@@ -122,12 +122,15 @@ A session is a tab of a paired browser that holds a video.
 
 ```json
 {"t":"sessions","id":3}
-{"t":"result","id":3,"result":{"sink_running":true,"sessions":[{"session":"4-17","browser":"chrome","tab":17,"title":"Lecture 3","host":"video.example","active":true,"drm":false,"locked":false,"capturing":true,"captures":["1766450000_a1b2c3d4"],"codecs":["avc1.64001f","mp4a.40.2"]}]}}
+{"t":"result","id":3,"result":{"sink_running":true,"sessions":[{"session":"4-17","browser":"chrome","tab":17,"title":"Lecture 3","host":"video.example","active":true,"drm":false,"locked":false,"capturing":true,"watch":"ready","captures":["1766450000_a1b2c3d4"],"codecs":["avc1.64001f","mp4a.40.2"]}]}}
 ```
 
 - `session` holds as long as it is listed. A browser that connects anew brings new ones.
 - `drm`: the page uses encrypted media. Such a session is always `locked` and cannot be started.
 - `locked`: nothing of it would be captured, because of `drm` or because of the source policy.
+- `watch`: how the tab stands for being only watched (see below). `ready`: it can be; while it is `capturing`, it is
+  kept. `only`: it is only watched. `refused`: it was to be, but the sink did not confirm that it keeps nothing, so
+  nothing is sent. `null`: the browser's extension is too old for it.
 - `codecs` are known once media has arrived, so the list is empty before a capture.
 - `captures` are the running captures of the tab. The sink does not know tabs; they are found by site and title, so two
   tabs of the same page can both name both.
@@ -143,19 +146,37 @@ A session is a tab of a paired browser that holds a video.
 An empty `result` means that the browser was asked. That it happened shows in the session (`capturing`) and in the
 events. A page that was open before may have to be loaded again until its media can be copied.
 
+### Only watch, keep nothing
+
+```json
+{"t":"start","id":10,"session":"4-17","keep":false}
+```
+
+With `"keep":false` the tab is only watched: its media is on the disk only for as long as the window of the live stream
+reaches back (at most 4 GiB), whether somebody reads or not. The capture ends when the tab is stopped or its page goes,
+and then all of it is deleted: at once, or when the last reader has the rest, at the latest a minute after the end.
+Deleted means removed, not overwritten. What applies to a capture applies here too: a protected or locked session is refused.
+
+- With `"keep":true` the tab is kept, also when it was only watched so far. Changing it loads the page again, and what
+  ran until then ends as it began: what was only watched cannot be kept afterwards.
+- Without `keep` a tab that is only watched stays that, and any other is kept.
+- An app that does not name `watch-only` in its `capabilities` refuses the field with `bad-request`.
+
 ### Captures
 
 ```json
 {"t":"captures","id":6}
-{"t":"result","id":6,"result":{"captures":[{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":61000,"bytes":18400000,"live":false,"drm":false,"muxed":true,"source_buffers":[{"source_buffer":1,"container":"mp4","codecs":["avc1.64001f"],"bytes":17000000,"segments":31}]}]}}
+{"t":"result","id":6,"result":{"captures":[{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":61000,"bytes":18400000,"live":false,"kept":true,"drm":false,"muxed":true,"source_buffers":[{"source_buffer":1,"container":"mp4","codecs":["avc1.64001f"],"bytes":17000000,"segments":31}]}]}}
 {"t":"capture","id":7,"capture":"1766450000_a1b2c3d4"}
-{"t":"result","id":7,"result":{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":61000,"bytes":18400000,"live":false,"drm":false,"muxed":true,"complete":true,"folder":"C:\\Users\\me\\captures\\1766450000_a1b2c3d4","result":"C:\\Users\\me\\captures\\1766450000_a1b2c3d4\\out.mp4","source_buffers":[{"source_buffer":1,"media_source":1,"container":"mp4","quality_changes":1,"parts":[{"part":0,"codecs":["avc1.4d401e"],"bytes":1000000,"segments":2,"start_ms":0,"end_ms":4000},{"part":1,"codecs":["avc1.64001f"],"bytes":16000000,"segments":29,"start_ms":4000,"end_ms":65000}],"gaps":[{"start_ms":30000,"end_ms":34000}]}]}}
+{"t":"result","id":7,"result":{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":61000,"bytes":18400000,"live":false,"kept":true,"drm":false,"muxed":true,"complete":true,"folder":"C:\\Users\\me\\captures\\1766450000_a1b2c3d4","result":"C:\\Users\\me\\captures\\1766450000_a1b2c3d4\\out.mp4","source_buffers":[{"source_buffer":1,"media_source":1,"container":"mp4","quality_changes":1,"parts":[{"part":0,"codecs":["avc1.4d401e"],"bytes":1000000,"segments":2,"start_ms":0,"end_ms":4000},{"part":1,"codecs":["avc1.64001f"],"bytes":16000000,"segments":29,"start_ms":4000,"end_ms":65000}],"gaps":[{"start_ms":30000,"end_ms":34000}]}]}}
 ```
 
 `captures` lists at most the 1000 newest, the newest first. `capture` tells everything about one, running or over:
 
 - `started` is in seconds since 1970, all other times are in milliseconds of the video.
 - `live`: it still receives media.
+- `kept`: `false` for one that is only watched. It is listed while it runs, its `folder` and `result` are `null`, and
+  `bytes`, `parts` and `gaps` tell what came, not what is still there. When it is over it is `not-found`.
 - `source_buffers`: the tracks of the player, as a rule one for the picture and one for the sound. `media_source`
   tells apart what the page played one after the other (an advertisement, then the video); it can be `null`.
 - `parts`: one per quality. What follows a change of quality is a part of its own; going back continues the old one.
@@ -244,11 +265,11 @@ After its `result` the app sends what happens, about twice a second; there is no
 between the answers to other requests. What was there before is no event: subscribe first, then ask for the lists.
 
 ```json
-{"t":"event","event":"session","change":"new","session":{"session":"4-17","browser":"chrome","tab":17,"title":"Lecture 3","host":"video.example","active":true,"drm":false,"locked":false,"capturing":false,"captures":[],"codecs":[]}}
-{"t":"event","event":"capture-started","capture":{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":0,"bytes":0,"live":true,"drm":false,"muxed":false,"source_buffers":[]}}
+{"t":"event","event":"session","change":"new","session":{"session":"4-17","browser":"chrome","tab":17,"title":"Lecture 3","host":"video.example","active":true,"drm":false,"locked":false,"capturing":false,"watch":"ready","captures":[],"codecs":[]}}
+{"t":"event","event":"capture-started","capture":{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":0,"bytes":0,"live":true,"kept":true,"drm":false,"muxed":false,"source_buffers":[]}}
 {"t":"event","event":"quality","capture":"1766450000_a1b2c3d4","source_buffer":1,"part":1,"codecs":["avc1.64001f"]}
 {"t":"event","event":"gap","capture":"1766450000_a1b2c3d4","source_buffer":1,"start_ms":30000,"end_ms":34000}
-{"t":"event","event":"capture-ended","capture":{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":61000,"bytes":18400000,"live":false,"drm":false,"muxed":false,"source_buffers":[]}}
+{"t":"event","event":"capture-ended","capture":{"capture":"1766450000_a1b2c3d4","title":"Lecture 3","host":"video.example","started":1766450000,"duration_ms":61000,"bytes":18400000,"live":false,"kept":true,"drm":false,"muxed":false,"source_buffers":[]}}
 ```
 
 - `session`: `change` is `new`, `changed` (then with the new state) or `gone`.
@@ -257,14 +278,15 @@ between the answers to other requests. What was there before is no event: subscr
   missing in the end is in the answer to `capture`.
 - While the captures folder cannot be read there are no events of captures, and `captures` answers `failed`. What was
   there before is no event afterwards either, and the same holds when the user chooses another folder.
-- `capture-ended`: the connection of the page is over. No other event of this capture follows.
+- `capture-ended`: the connection of the page is over. No other event of this capture follows. One that was only watched
+  is gone by then.
 
 At most 32 `quality` and 32 `gap` events per track come at a time; the answer to `capture` has them all.
 
 ## What the API does not do
 
 - It hands out media only as the live stream of a running capture. The files of a capture lie in its `folder`; their
-  form is not part of this page.
+  form is not part of this page. One that is only watched has none.
 - It cannot change settings, the source policy or the pairing of a browser, start the sink, mux or delete.
 - It cannot capture DRM-protected media, and there is no request that asks for it.
 

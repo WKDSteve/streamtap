@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -173,6 +173,10 @@ impl IndexAcc {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "four independent facts, each a field for the page"
+)]
 pub(crate) struct CaptureInfo {
     pub(crate) id: String,
     pub(crate) title: String,
@@ -187,9 +191,22 @@ pub(crate) struct CaptureInfo {
     pub(crate) bad_lines: u64,
     pub(crate) source_buffers: Vec<SbSummary>,
     pub(crate) live: bool,
+    /// `false`: it is only watched. Its folder is under `live` and goes when it ends; it is listed while it runs.
+    pub(crate) kept: bool,
     pub(crate) drm: bool,
     pub(crate) muxed: bool,
     pub(crate) result_bytes: u64,
+}
+
+impl CaptureInfo {
+    /// Its folder in the captures directory `root`.
+    pub(crate) fn dir(&self, root: &Path) -> Result<PathBuf, String> {
+        if self.kept {
+            paths::resolve_capture(root, &self.id)
+        } else {
+            paths::resolve_watched(root, &self.id)
+        }
+    }
 }
 
 /// The host of a page URL (`https://user@Example.com:8080/x` gives `example.com`).
@@ -282,16 +299,10 @@ fn recently_written(dir: &Path, now: SystemTime) -> bool {
         .is_some_and(|m| now.duration_since(m).unwrap_or_default() <= LIVE_WINDOW)
 }
 
-/// Lists the capture directories of `root`, newest first. `cache` holds one
-/// accumulator per directory and is pruned of directories that are gone.
-pub(crate) fn scan(
-    root: &Path,
-    cache: &mut HashMap<String, IndexAcc>,
-    sink: Option<SinkRun>,
-    now: SystemTime,
-) -> io::Result<Vec<CaptureInfo>> {
+/// The names of the capture directories in `dir`.
+fn names_in(dir: &Path) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
-    for entry in fs::read_dir(root)? {
+    for entry in fs::read_dir(dir)? {
         let Ok(entry) = entry else { continue };
         let Ok(ft) = entry.file_type() else { continue };
         // file_type() does not follow links: a symlink or junction is no capture.
@@ -305,15 +316,48 @@ pub(crate) fn scan(
             names.push(name);
         }
     }
+    Ok(names)
+}
+
+/// The captures of `sink` that are only watched and run now, with their folders. What lies there else is a leftover
+/// the sink clears away.
+fn watched_now(root: &Path, sink: Option<SinkRun>, now: SystemTime) -> Vec<(String, PathBuf)> {
+    let Some(live) = sink.and_then(|_| paths::live_dir(root)) else {
+        return Vec::new();
+    };
+    let names = names_in(&live).unwrap_or_default();
+    let found = names.into_iter().filter_map(|name| {
+        let dir = paths::resolve_watched(root, &name).ok()?;
+        dir_is_live(&dir, sink, now).then_some((name, dir))
+    });
+    found.collect()
+}
+
+/// Lists the capture directories of `root`, newest first, with the running ones that are only watched. `cache` holds
+/// one accumulator per directory and is pruned of directories that are gone.
+pub(crate) fn scan(
+    root: &Path,
+    cache: &mut HashMap<String, IndexAcc>,
+    sink: Option<SinkRun>,
+    now: SystemTime,
+) -> io::Result<Vec<CaptureInfo>> {
+    let kept = names_in(root)?.into_iter().map(|name| {
+        let dir = root.join(&name);
+        (name, dir, true)
+    });
+    let watched = watched_now(root, sink, now).into_iter();
+    let mut names: Vec<(String, PathBuf, bool)> = kept
+        .chain(watched.map(|(name, dir)| (name, dir, false)))
+        .collect();
     // Names start with the unix start time; longer (later) numbers sort last.
-    names.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    let started = |name: &str| name.find('_').unwrap_or(name.len());
+    names.sort_by(|(a, ..), (b, ..)| started(a).cmp(&started(b)).then_with(|| a.cmp(b)));
     names.reverse();
     names.truncate(MAX_CAPTURES);
-    cache.retain(|k, _| names.contains(k));
+    cache.retain(|k, _| names.iter().any(|(name, ..)| name == k));
 
     let mut out = Vec::with_capacity(names.len());
-    for name in names {
-        let dir = root.join(&name);
+    for (name, dir, kept) in names {
         let session = read_session(&dir);
         let index_path = dir.join("index.jsonl");
         let acc = cache.entry(name.clone()).or_default();
@@ -337,6 +381,7 @@ pub(crate) fn scan(
             bad_lines: acc.bad_lines,
             source_buffers,
             live,
+            kept,
             drm,
             muxed: result.is_some(),
             result_bytes: result.map_or(0, |r| r.1),
@@ -560,6 +605,50 @@ mod tests {
         assert_eq!(after.len(), 1);
         assert_eq!(cache.len(), 1);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What is only watched is listed while it runs, and only as what it is; nothing else under `live` is.
+    #[test]
+    fn what_is_only_watched_is_listed_while_it_runs() {
+        let root = tmp("watched");
+        let live = root.join("live");
+        fs::create_dir(&live).unwrap();
+        let open = |pid: u32| format!(",\"state\":\"open\",\"sink_pid\":{pid},\"keep\":false");
+        capture(&root, "1730000000_aaaa", "");
+        capture(&live, "1730000100_bbbb-watch", &open(PID));
+        capture(&live, "1730000200_cccc-watch", &open(PID + 1));
+        capture(&live, "1730000300_dddd-watch", ",\"state\":\"ended\"");
+        capture(&live, "1730000400_eeee", &open(PID));
+        let list = |sink| {
+            let list = scan(&root, &mut HashMap::new(), sink, SystemTime::now()).unwrap();
+            let list = list.into_iter().map(|c| (c.id, c.live, c.kept));
+            list.collect::<Vec<_>>()
+        };
+        let old = ("1730000000_aaaa".to_owned(), false, true);
+        let watched = ("1730000100_bbbb-watch".to_owned(), true, false);
+        assert_eq!(list(None), std::slice::from_ref(&old));
+        let later = SystemTime::now() + LIVE_WINDOW * 2;
+        let all = scan(&root, &mut HashMap::new(), RUN, later).unwrap();
+        let shown: Vec<_> = all.iter().map(|c| (c.id.clone(), c.live, c.kept)).collect();
+        assert_eq!(shown, [watched, old]);
+        assert_eq!(all[0].dir(&root), Ok(live.join("1730000100_bbbb-watch")));
+        assert_eq!(all[1].dir(&root), Ok(root.join("1730000000_aaaa")));
+        // Muxing, opening and deleting take an id as this does: what is only watched is no capture for them.
+        assert!(paths::resolve_capture(&root, "1730000100_bbbb-watch").is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_folder_of_the_watched_ones_is_not_followed() {
+        let (root, outside) = (tmp("watched-link"), tmp("watched-link-out"));
+        let extra = format!(",\"state\":\"open\",\"sink_pid\":{PID},\"keep\":false");
+        capture(&outside, "1730000100_bbbb-watch", &extra);
+        std::os::unix::fs::symlink(&outside, root.join("live")).unwrap();
+        let list = scan(&root, &mut HashMap::new(), RUN, SystemTime::now()).unwrap();
+        assert!(list.is_empty());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&outside).unwrap();
     }
 
     /// A capture dir whose `session.json` carries `extra` (JSON members).

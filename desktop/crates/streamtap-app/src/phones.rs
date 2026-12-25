@@ -164,6 +164,36 @@ pub(crate) fn end_streams_of(port: u16, token: &Token, capture: &str) -> bool {
     exchange(port, &request).is_ok_and(|answer| answer["ok"] == true)
 }
 
+/// What a capture that is only watched holds on the disk now, and how much of the stream that is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Held {
+    pub(crate) capture: String,
+    pub(crate) bytes: u64,
+    pub(crate) seconds: u64,
+}
+
+/// Asks the sink what the captures hold that are only watched.
+pub(crate) fn held(port: u16, token: &Token) -> Result<Vec<Held>, String> {
+    let request =
+        serde_json::json!({ "type": "control", "token": token.expose(), "op": "watched" });
+    held_of(&exchange(port, &request)?)
+}
+
+/// An entry of another form is left out.
+fn held_of(answer: &serde_json::Value) -> Result<Vec<Held>, String> {
+    let list = answer["watched"].as_array();
+    let list = list.ok_or("the sink's answer is not a list of captures")?;
+    let held = list.iter().filter_map(|c| {
+        let capture = c["capture"].as_str()?;
+        Some(Held {
+            capture: crate::paths::validate_id(capture).ok()?.to_owned(),
+            bytes: c["bytes"].as_u64()?,
+            seconds: c["seconds"].as_u64()?,
+        })
+    });
+    Ok(held.take(100).collect())
+}
+
 /// One `control` message to the sink and its answer. Every step is bounded by what is left of [`ASK_TIMEOUT`].
 fn exchange(port: u16, request: &serde_json::Value) -> Result<serde_json::Value, String> {
     use tungstenite::client::IntoClientRequest;
@@ -441,6 +471,23 @@ mod tests {
         let token = Token::from("0123456789abcdef0123");
         let err = ask(port, &token, &Op::List).unwrap_err();
         assert!(err.contains("no sink answers"), "{err}");
+    }
+
+    #[test]
+    fn what_is_held_is_checked() {
+        let one = json!({ "capture": "1_a-watch", "bytes": 5, "seconds": 7 });
+        let bad = json!([one, { "capture": "../x", "bytes": 5, "seconds": 7 }, { "capture": "1_b-watch" }, 3]);
+        let held = held_of(&json!({ "ok": true, "watched": bad })).unwrap();
+        let (capture, bytes, seconds) = ("1_a-watch".to_owned(), 5, 7);
+        assert_eq!(
+            held,
+            [Held {
+                capture,
+                bytes,
+                seconds
+            }]
+        );
+        assert!(held_of(&json!({ "ok": false, "error": "unknown op" })).is_err());
     }
 
     #[test]

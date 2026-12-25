@@ -99,6 +99,18 @@ pub struct TabSource {
     pub state: SourceState,
 }
 
+/// How a tab stands for being only watched: the sink then keeps nothing of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WatchState {
+    /// It can be only watched. When it is tapped now, it is kept.
+    Ready,
+    /// It is only watched.
+    Only,
+    /// It was to be, but no sink confirmed that it keeps nothing, so nothing is sent.
+    Refused,
+}
+
 /// The settings of the source policy. They live in the extension, one set per
 /// browser profile; the app shows and changes them. There is no field for DRM.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +202,9 @@ pub struct TabInfo {
     /// Absent from an extension that does not know the message `sources`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<TabSource>,
+    /// Absent from an extension that does not know the message `watch`: it would keep what is only to be watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<WatchState>,
 }
 
 /// Extension -> host.
@@ -272,11 +287,19 @@ pub enum HostMsg {
         port: u16,
         token: String,
     },
-    /// Switch capture of one tab on or off.
+    /// Switch capture of one tab on or off. `keep` false: it is only watched. Absent it is kept, so that nothing
+    /// changes for an extension that does not know the field.
     Tap {
         v: u8,
         tab: u32,
         on: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep: Option<bool>,
+    },
+    /// The app knows tabs that are only watched, and asks how each stands (`TabInfo::watch`). An extension that does
+    /// not know it ignores it.
+    Watch {
+        v: u8,
     },
     /// Asks for the settings of the source policy; with `set` the extension
     /// takes these first. An extension that does not know it ignores it.
@@ -296,7 +319,11 @@ impl fmt::Debug for HostMsg {
         match self {
             Self::State { pairing, .. } => write!(f, "State({pairing:?})"),
             Self::Credentials { port, .. } => write!(f, "Credentials(port {port}, token hidden)"),
-            Self::Tap { tab, on, .. } => write!(f, "Tap(tab {tab}, {on})"),
+            Self::Tap { tab, on, keep, .. } => match keep {
+                Some(false) => write!(f, "Tap(tab {tab}, {on}, only watched)"),
+                _ => write!(f, "Tap(tab {tab}, {on})"),
+            },
+            Self::Watch { .. } => write!(f, "Watch"),
             Self::Sources { set, .. } => write!(f, "Sources(set: {})", set.is_some()),
             Self::Error { code, .. } => write!(f, "Error({code})"),
         }
@@ -327,6 +354,25 @@ impl HostMsg {
             v: PROTOCOL_VERSION,
             tab,
             on,
+            keep: None,
+        }
+    }
+
+    /// Switches a tab on that is only watched.
+    #[must_use]
+    pub fn tap_watched(tab: u32) -> Self {
+        Self::Tap {
+            v: PROTOCOL_VERSION,
+            tab,
+            on: true,
+            keep: Some(false),
+        }
+    }
+
+    #[must_use]
+    pub fn watch() -> Self {
+        Self::Watch {
+            v: PROTOCOL_VERSION,
         }
     }
 
@@ -354,7 +400,7 @@ impl HostMsg {
         let msg: Self =
             serde_json::from_slice(bytes).map_err(|_| ProtoError("not a valid host message"))?;
         match &msg {
-            Self::State { v, .. } | Self::Tap { v, .. } => version(*v)?,
+            Self::State { v, .. } | Self::Tap { v, .. } | Self::Watch { v } => version(*v)?,
             Self::Credentials { v, port, token } => {
                 version(*v)?;
                 if *port < MIN_PORT {
@@ -729,6 +775,50 @@ mod tests {
         ] {
             assert!(with(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_tab_may_say_how_it_stands_for_being_only_watched() {
+        let with = |watch: &str| {
+            let text =
+                tab("h", None).replace(r#""active":true"#, &format!(r#""active":true{watch}"#));
+            ExtMsg::parse(text.as_bytes()).map(|msg| match msg {
+                ExtMsg::Tabs { tabs, .. } => tabs[0].watch,
+                _ => panic!("tabs"),
+            })
+        };
+        assert_eq!(with(""), Ok(None), "an extension that does not know it");
+        for (text, state) in [
+            ("ready", WatchState::Ready),
+            ("only", WatchState::Only),
+            ("refused", WatchState::Refused),
+        ] {
+            assert_eq!(with(&format!(r#","watch":"{text}""#)), Ok(Some(state)));
+        }
+        assert!(with(r#","watch":"yes""#).is_err());
+        assert!(with(r#","watch":true"#).is_err());
+    }
+
+    #[test]
+    fn a_tap_says_only_what_is_not_as_before() {
+        let text = |m: &HostMsg| String::from_utf8(m.to_bytes().unwrap()).unwrap();
+        assert_eq!(
+            text(&HostMsg::tap(7, true)),
+            r#"{"t":"tap","v":1,"tab":7,"on":true}"#
+        );
+        assert_eq!(
+            text(&HostMsg::tap_watched(7)),
+            r#"{"t":"tap","v":1,"tab":7,"on":true,"keep":false}"#
+        );
+        assert_eq!(text(&HostMsg::watch()), r#"{"t":"watch","v":1}"#);
+        for m in [
+            HostMsg::tap(7, true),
+            HostMsg::tap_watched(7),
+            HostMsg::watch(),
+        ] {
+            assert_eq!(HostMsg::parse(&m.to_bytes().unwrap()), Ok(m));
+        }
+        assert!(HostMsg::parse(br#"{"t":"watch","v":2}"#).is_err());
     }
 
     fn sources() -> Sources {

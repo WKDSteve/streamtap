@@ -977,7 +977,11 @@ Tabs: a paired and connected browser reports the tabs that hold a MediaSource
 (title, host, icon, DRM flag, whether it is captured). The panel lists them with
 *Capture* / *Stop*. Capture asks the extension to tap exactly that tab and reload it
 once (a running stream has already appended its init segment); it needs a running
-sink. A paired browser taps only chosen tabs; a browser set up by hand in the
+sink. *Watch only* does the same without keeping anything: the capture is listed while it runs, with what it
+has on the disk now, and has nothing to mux, open or delete (see "Only watched" under the sink above). It is
+offered when the extension knows it; when the sink does not confirm that it keeps nothing, nothing is sent and the
+tab says so. What was only watched cannot be kept afterwards.
+A paired browser taps only chosen tabs; a browser set up by hand in the
 popup taps every tab as before. No page previews: a screenshot of a tab needs
 host access to all sites (or a click on the extension for that tab), which the
 extension does not ask for; the icon comes from the browser's favicon service.

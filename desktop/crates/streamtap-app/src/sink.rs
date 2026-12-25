@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 use crate::jobs::KillOnClose;
+use crate::paths;
 use crate::secret::Token;
 
 /// Name of the sink executable next to this one.
@@ -56,6 +57,35 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// Longest `sweep` may take.
+const SWEEP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Lets the sink clear away what one that was ended left of captures that were only watched. Their media goes by
+/// itself with the process; this is their index and their `session.json`. Whatever stays, the next start clears.
+pub(crate) fn sweep(sink: &Path, captures: &Path) {
+    if paths::live_dir(captures).is_none() {
+        return;
+    }
+    let child = command(sink)
+        .args(["sweep", "--out"])
+        .arg(captures)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return };
+    let _job = KillOnClose::new(&child);
+    let until = Instant::now() + SWEEP_TIMEOUT;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Where the sink executable may be: next to the app exe (installed). Debug
