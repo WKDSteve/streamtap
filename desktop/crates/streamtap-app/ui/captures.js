@@ -91,7 +91,35 @@ const muxBox = (job) => {
   return el("div", { class: "mux failed", role: "alert" }, el("strong", { rich: text }), job.stderr_tail ? el("pre", { text: job.stderr_tail }) : null);
 };
 
+// What the captures hold that are only watched. The sink knows it; asked only while there is one.
+const tickHeld = async () => {
+  if (!state.snap.captures.some((c) => !c.kept)) {
+    state.held = {};
+    return;
+  }
+  try {
+    const held = await invoke("watched");
+    state.held = Object.fromEntries(held.map((h) => [h.capture, h]));
+  } catch (e) {
+    // the sink is busy or gone: the card then says nothing about it
+    state.held = {};
+  }
+};
+
+// A capture that is only watched: there is nothing to mux, open or delete, it goes by itself.
+const watchedCard = (c) => {
+  const held = state.held[c.id];
+  return el("li", { class: "card", "data-id": c.id },
+    el("h3", { text: c.title || t("untitledPage") }),
+    el("div", { class: "sub", text: `${c.host || t("unknownHost")} - ${fmtDate(c.started)}`, title: c.url }),
+    el("div", { class: "badges" }, badge(t("badgeLive"), "live"), badge(t("badgeWatched"), "watched")),
+    held ? el("div", { class: "meta" }, el("span", { text: t("watchedHeld", { size: fmtBytes(held.bytes), d: fmtDuration(held.seconds * 1000) }) })) : null,
+    el("p", { class: "hint", text: t("watchedNote") }),
+  );
+};
+
 const card = (c, job, detailsOpen) => {
+  if (!c.kept) return watchedCard(c);
   const title = c.title || t("untitledPage");
   const badges = el("div", { class: "badges" });
   badges.append(badge(c.live ? t("badgeLive") : t("badgeDone"), c.live ? "live" : "done"));

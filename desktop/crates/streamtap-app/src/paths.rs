@@ -61,6 +61,27 @@ pub(crate) fn resolve_capture(root: &Path, id: &str) -> Result<PathBuf, String> 
     Ok(path)
 }
 
+/// Where the sink keeps what is only watched, inside the captures directory.
+const LIVE_DIR: &str = "live";
+/// What the names of those folders end with.
+const LIVE_SUFFIX: &str = "-watch";
+
+/// The folder of the captures that are only watched, when `root` has one. A link is none.
+pub(crate) fn live_dir(root: &Path) -> Option<PathBuf> {
+    let dir = root.join(LIVE_DIR);
+    let meta = fs::symlink_metadata(&dir).ok()?;
+    (meta.is_dir() && !meta.file_type().is_symlink()).then_some(dir)
+}
+
+/// Resolves `id` as [`resolve_capture`] does, for a capture that is only watched.
+pub(crate) fn resolve_watched(root: &Path, id: &str) -> Result<PathBuf, String> {
+    if !id.ends_with(LIVE_SUFFIX) {
+        return Err("invalid capture id".into());
+    }
+    let live = live_dir(root).ok_or("nothing is only watched")?;
+    resolve_capture(&live, id)
+}
+
 /// `dir/out.mp4` when it is a regular file (not a link), with its size.
 pub(crate) fn result_file(dir: &Path) -> Option<(PathBuf, u64)> {
     let path = dir.join(RESULT_NAME);

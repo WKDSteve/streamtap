@@ -18,6 +18,7 @@ const COMMANDS: &[&str] = &[
     "browser_revoke",
     "browser_tap",
     "browser_sources",
+    "watched",
     "phone_pair",
     "phone_devices",
     "phone_revoke",

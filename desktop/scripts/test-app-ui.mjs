@@ -203,6 +203,7 @@ const pairs = [
   ["bad", "surface", 4.5, "danger buttons, DRM badges"],
   ["ok", "surface", 4.5, "live badge, connected"],
   ["tertiary", "surface", 4.5, "muxed badge"],
+  ["secondary", "surface", 4.5, "badge of what is only watched"],
   ["bg", "text", 4.5, "toast"],
   ["text", "bg", 4.5, "inputs, selects, sink log"],
   ["focus", "surface", 3, "focus ring"],
@@ -501,6 +502,62 @@ for (const [language, words] of [
   snap.browser.link.connections = [];
   await app.page("refresh()");
   check(app.byId("src-form").hidden === true && app.byId("src-hint").textContent === en.srcNone, "without a connected browser there is only a hint");
+}
+
+// Only watching: offered where the extension can do it, shown for as long as it runs, and never with what a kept
+// capture offers. Without the promise of the sink the page says that nothing is sent.
+{
+  const all = (node) => [node, ...(node?.children ?? []).flatMap(all)];
+  const tab = (id, more) => ({ id, title: `t${id}`, host: "h", favicon: null, drm: false, tapping: false, active: false, source: null, watch: null, ...more });
+  const capture = (id, kept) => ({ id, title: id, url: "https://h/", host: "h", started: 1766450000, duration_ms: 5000, bytes: 9e9, segments: 5, inits: 1, bad_lines: 0, source_buffers: [], live: true, kept, drm: false, muxed: false, result_bytes: 0 });
+  const snap = structuredClone(SNAPSHOT);
+  snap.sink.state = "running";
+  const tabs = [
+    tab(1, {}), tab(2, { watch: "ready" }), tab(3, { watch: "ready", drm: true }), tab(4, { watch: "ready", source: { group: "social", state: "locked" } }),
+    tab(5, { watch: "only", tapping: true }), tab(6, { watch: "refused", tapping: true }), tab(7, { watch: "ready", tapping: true }),
+  ];
+  snap.browser.link.connections = [{ id: 3, approved: true, browser: "chrome", profile: "p3", tabs, sources: null }];
+  snap.captures = [capture("1_kept", true)];
+  const taps = [];
+  let asked = 0;
+  let broken = false;
+  const app = loadApp({
+    get_settings: () => SETTINGS,
+    snapshot: () => snap,
+    phone_devices: () => [],
+    browser_tap: (args) => void taps.push(args),
+    watched: () => {
+      asked++;
+      if (broken) throw "the sink did not answer in time";
+      return [{ capture: "2_a-watch", bytes: 3 * 1024 ** 3, seconds: 540 }];
+    },
+  });
+  await settle();
+  const button = (fid) => all(app.byId("tabs")).find((n) => n.attrs?.["data-fid"] === fid);
+  const row = (id) => all(app.byId("tabs")).find((n) => n.className === "tabrow" && all(n).includes(button(`tab:3:${id}`)));
+  const says = (id, key) => allText(row(id)).includes(en[key]);
+  check([1, 5, 6, 7].every((id) => !button(`watch:3:${id}`)), "only watching is not offered by an old extension nor for a chosen tab");
+  check(!("disabled" in button("watch:3:2").attrs) && [3, 4].every((id) => "disabled" in button(`watch:3:${id}`).attrs), "a protected or locked tab cannot be watched either");
+  button("watch:3:2").fire("click");
+  button("tab:3:2").fire("click");
+  button("tab:3:5").fire("click");
+  await settle();
+  check(JSON.stringify(taps) === '[{"conn":3,"tab":2,"on":true,"keep":false},{"conn":3,"tab":2,"on":true,"keep":true},{"conn":3,"tab":5,"on":false,"keep":true}]', `each button says what it is for (${JSON.stringify(taps)})`);
+  check(says(5, "badgeWatched") && !says(5, "badgeCapturing"), "a tab that is only watched says so");
+  check(says(6, "watchRefused") && !says(6, "badgeWatched") && !says(6, "badgeCapturing"), "without the promise nothing is said to run");
+  check(says(7, "badgeCapturing") && !says(7, "badgeWatched"), "a kept one is captured");
+  check(asked === 0, "the sink is not asked while nothing is only watched");
+
+  snap.captures = [capture("2_a-watch", false), capture("1_kept", true)];
+  await app.page("refresh()");
+  const [watched, kept] = app.byId("list").children;
+  const text = allText(watched);
+  check(asked === 1 && text.includes("3.00 GiB") && text.includes("9:00") && !text.includes("8.38"), `the card says what is on the disk now (${text})`);
+  check(text.includes(en.badgeWatched) && text.includes(en.watchedNote), "and that nothing is kept");
+  check(!all(watched).some((n) => n.attrs?.["data-fid"]) && all(kept).filter((n) => n.attrs?.["data-fid"]).length === 4, "it has no buttons, a kept one has all of them");
+  broken = true;
+  await app.page("refresh()");
+  check(app.byId("list").children.length === 2 && !allText(app.byId("list").children[0]).includes("GiB"), "a sink that does not answer only leaves the numbers out");
 }
 
 // The settings panel warns when broad groups may read config.json (SRV-14), with the

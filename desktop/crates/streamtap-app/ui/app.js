@@ -6,7 +6,7 @@
 "use strict";
 
 const render = (snap) => {
-  const sig = JSON.stringify([snap, state.settings, state.tokenShown, state.busy, I18N.lang, state.phones]);
+  const sig = JSON.stringify([snap, state.settings, state.tokenShown, state.busy, I18N.lang, state.phones, state.held]);
   if (sig === state.signature) return;
   state.signature = sig;
   const focusId = document.activeElement?.dataset?.fid;
@@ -33,6 +33,7 @@ const refresh = async () => {
     state.snap = await invoke("snapshot");
     // Drawn first: asking the sink about the phones may take a while when it does not answer.
     render(state.snap);
+    await tickHeld();
     await tickPhones();
     render(state.snap);
   } catch (e) {

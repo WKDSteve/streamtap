@@ -38,6 +38,12 @@ const renderPairing = (snap) => {
 const srcName = (g) => (`src.${g}` in I18N.tables.en ? t(`src.${g}`) : g.toUpperCase());
 const srcLine = ({ group, state }) => `${group ? `${srcName(group)} - ` : ""}${t(`src.${state}`)}`;
 
+// What happens with a chosen tab. Nothing of a locked one is copied, nor of one the sink made no promise for.
+const tabBadge = (tab) => {
+  if (!tab.tapping || tab.source?.state === "locked" || tab.watch === "refused") return null;
+  return tab.watch === "only" ? badge(t("badgeWatched"), "watched") : badge(t("badgeCapturing"), "live");
+};
+
 // The source policy lives in the extension: one set per browser that told it.
 const renderSources = (snap) => {
   const conns = snap.browser.link.connections.filter((c) => c.sources);
@@ -117,9 +123,20 @@ const renderBrowser = (snap) => {
                 el("span", { class: "tabtext" },
                   el("span", { class: "tabtitle", text: tab.title || tab.host || t("untitled") }),
                   el("span", { class: "muted", text: tab.active ? t("visibleTab", { host: tab.host }) : tab.host }),
+                  tab.tapping && tab.watch === "refused" ? el("span", { class: "hint bad", text: t("watchRefused") }) : null,
                   tab.source ? el("span", { class: tab.source.state === "locked" ? "hint bad" : "muted", text: srcLine(tab.source) }) : null),
                 tab.drm ? badge(t("badgeDrm"), "drm") : null,
-                tab.tapping && tab.source?.state !== "locked" ? badge(t("badgeCapturing"), "live") : null,
+                tabBadge(tab),
+                !tab.tapping && tab.watch
+                  ? el("button", {
+                    type: "button",
+                    "data-fid": `watch:${c.id}:${tab.id}`,
+                    text: t("watchOnly"),
+                    disabled: !running || tab.drm || tab.source?.state === "locked",
+                    title: tab.drm ? t("drmTabTitle") : t("watchedNote"),
+                    onclick: () => run(t("watchOnly"), () => invoke("browser_tap", { conn: c.id, tab: tab.id, on: true, keep: false })),
+                  })
+                  : null,
                 el("button", {
                   type: "button",
                   class: tab.tapping ? "danger" : "primary",
@@ -127,7 +144,7 @@ const renderBrowser = (snap) => {
                   text: tab.tapping ? t("stop") : t("capture"),
                   disabled: !tab.tapping && (!running || tab.drm || tab.source?.state === "locked"),
                   title: tab.drm ? t("drmTabTitle") : "",
-                  onclick: () => run(t("capture"), () => invoke("browser_tap", { conn: c.id, tab: tab.id, on: !tab.tapping })),
+                  onclick: () => run(t("capture"), () => invoke("browser_tap", { conn: c.id, tab: tab.id, on: !tab.tapping, keep: true })),
                 }))))
           : el("p", { class: "muted", text: t("noTabs") })),
     ),

@@ -22,6 +22,8 @@ const state = {
   phonesOpen: false,
   // The phones panel: the paired phones (null: not known), the pairing code on show, why the sink could not be asked.
   phones: { list: null, pairing: null, expired: false, error: "", ticks: 0 },
+  // What the captures hold on the disk that are only watched, by id.
+  held: {},
   signature: "",
   // Fields the user typed into and has not saved: a redraw must not write the stored value over them.
   dirty: new Set(),

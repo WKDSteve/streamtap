@@ -26,7 +26,7 @@ use streamtap_host::framing::read_line;
 use streamtap_host::proto::SourceState;
 
 use crate::captures::{self, CaptureInfo};
-use crate::hub::{read_line_until, Hub, TabView};
+use crate::hub::{read_line_until, Hub, TabView, NO_WATCH};
 use crate::paths;
 use crate::secret::Token;
 use crate::AppState;
@@ -34,7 +34,14 @@ use crate::AppState;
 /// The versions this app speaks.
 const VERSIONS: [u32; 1] = [1];
 /// What a program can ask for, by name: a later version of the app adds names, it does not take one away.
-const CAPABILITIES: [&str; 5] = ["sessions", "control", "events", "captures", "live"];
+const CAPABILITIES: [&str; 6] = [
+    "sessions",
+    "control",
+    "events",
+    "captures",
+    "live",
+    "watch-only",
+];
 /// Port and key for the programs of this user.
 pub(crate) const API_FILE: &str = "api.json";
 /// What the tokens are derived from; for the app only.
@@ -85,14 +92,36 @@ enum Opening {
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "kebab-case", deny_unknown_fields)]
 enum Request {
-    Ping { id: u64 },
-    Sessions { id: u64 },
-    Start { id: u64, session: String },
-    Stop { id: u64, session: String },
-    Captures { id: u64 },
-    Capture { id: u64, capture: String },
-    Stream { id: u64, capture: String },
-    Subscribe { id: u64 },
+    Ping {
+        id: u64,
+    },
+    Sessions {
+        id: u64,
+    },
+    Start {
+        id: u64,
+        session: String,
+        #[serde(default)]
+        keep: Option<bool>,
+    },
+    Stop {
+        id: u64,
+        session: String,
+    },
+    Captures {
+        id: u64,
+    },
+    Capture {
+        id: u64,
+        capture: String,
+    },
+    Stream {
+        id: u64,
+        capture: String,
+    },
+    Subscribe {
+        id: u64,
+    },
 }
 
 /// Why a request was refused: a word for the program and a sentence for its user.
@@ -529,6 +558,7 @@ fn summary(c: &CaptureInfo) -> Value {
         "duration_ms": c.duration_ms,
         "bytes": c.bytes,
         "live": c.live,
+        "kept": c.kept,
         "drm": c.drm,
         "muxed": c.muxed,
         "source_buffers": buffers,
@@ -636,6 +666,7 @@ impl Shared {
                     "drm": t.drm,
                     "locked": locked,
                     "capturing": t.tapping,
+                    "watch": t.watch,
                     "captures": running.iter().map(|x| &x.id).collect::<Vec<_>>(),
                     "codecs": found,
                 });
@@ -645,7 +676,9 @@ impl Shared {
         out
     }
 
-    fn switch(&self, session: &str, on: bool) -> Answer {
+    /// `keep` as the program said it. When it did not, a tab that is only watched stays that: nobody but the user, or a
+    /// program that says so, turns it into one that is kept.
+    fn switch(&self, session: &str, on: bool, keep: Option<bool>) -> Answer {
         let gone = || refuse("not-found", "no such session");
         let (conn, tab) = session.split_once('-').ok_or_else(gone)?;
         let conn: u64 = conn.parse().map_err(|_| gone())?;
@@ -669,8 +702,12 @@ impl Shared {
                 return Err(refuse("sink-stopped", "the sink is not running"));
             }
         }
+        let keep = keep.unwrap_or(known["watch"] != "only" && known["watch"] != "refused");
+        if on && !keep && known["watch"].is_null() {
+            return Err(refuse("unsupported", NO_WATCH));
+        }
         self.hub
-            .request_tap(conn, tab, on)
+            .request_tap(conn, tab, on, keep)
             .map_err(|e| refuse("failed", e))?;
         Ok(json!({}))
     }
@@ -680,13 +717,14 @@ impl Shared {
         let list = self.captures();
         let info = list.captures.iter().find(|c| c.id == id).ok_or_else(gone)?;
         let root = self.state.lock().settings.captures_dir.clone();
-        let dir = paths::resolve_capture(&root, id).map_err(|_| gone())?;
+        let dir = info.dir(&root).map_err(|_| gone())?;
         let mut rows = Rows::default();
         let complete = rows.update(&dir.join("index.jsonl"));
         let mut out = summary(info);
         out["source_buffers"] = overview(&rows.rows).iter().map(detail).collect();
         out["complete"] = complete.into();
-        out["folder"] = dir.display().to_string().into();
+        // The folder of one that is only watched is nothing to rely on: it goes with the capture.
+        out["folder"] = info.kept.then(|| dir.display().to_string()).into();
         out["result"] = paths::result_file(&dir)
             .map(|(file, _)| file.display().to_string())
             .into();
@@ -735,7 +773,9 @@ impl Shared {
             let lent = self.lent().clone();
             let runs = self.sink_runs();
             let list = self.captures();
-            let over = |id: &str| list.captures.iter().any(|c| c.id == id && !c.live);
+            // One that is only watched is in no list any more when it is over.
+            let known = |id: &str| list.captures.iter().find(|c| c.id == id).map(|c| c.live);
+            let over = |id: &str| list.failed.is_none() && known(id) != Some(true);
             for (id, of) in lent {
                 if !runs || over(&id) {
                     self.lent().remove(&id);
@@ -828,8 +868,8 @@ impl Shared {
                     Ok(json!({ "sink_running": sink, "sessions": sessions })),
                 )
             }
-            Request::Start { id, session } => (Some(id), self.switch(&session, true)),
-            Request::Stop { id, session } => (Some(id), self.switch(&session, false)),
+            Request::Start { id, session, keep } => (Some(id), self.switch(&session, true, keep)),
+            Request::Stop { id, session } => (Some(id), self.switch(&session, false, None)),
             Request::Captures { id } => {
                 let list = self.captures();
                 // The folder does not exist before the first capture: that is an empty list, not a failure.
@@ -870,6 +910,8 @@ struct News {
 #[derive(Default)]
 struct Live {
     rows: Rows,
+    /// What the list last said about it, for the end of one that goes with its folder.
+    last: Value,
     /// Per `SourceBuffer`: the runs of media and the starts of the gaps that were told.
     told: HashMap<u32, (usize, HashSet<i64>)>,
 }
@@ -947,7 +989,8 @@ impl News {
         }
         let (root, list) = (&seen.root, &seen.captures);
         // The first look at a folder (also after the user chose another one): what is over there is known and done.
-        if self.root.as_ref() != Some(root) {
+        let same_root = self.root.as_ref() == Some(root);
+        if !same_root {
             self.root = Some(root.clone());
             for c in list.iter().filter(|c| !c.live) {
                 self.captures.insert(c.id.clone(), None);
@@ -966,17 +1009,26 @@ impl News {
                     json!({ "t": "event", "event": "capture-started", "capture": summary(c) }),
                 );
             }
-            if let Ok(dir) = paths::resolve_capture(root, &c.id) {
+            if let Ok(dir) = c.dir(root) {
                 events.extend(live.look(&c.id, &dir));
             }
+            live.last = summary(c);
             if !c.live {
                 *known = None;
                 events
                     .push(json!({ "t": "event", "event": "capture-ended", "capture": summary(c) }));
             }
         }
-        self.captures
-            .retain(|id, _| list.iter().any(|c| c.id == *id));
+        // The end of one that was only watched is that it is not there any more.
+        self.captures.retain(|id, known| {
+            let there = list.iter().any(|c| c.id == *id);
+            if let Some(live) = known.as_mut().filter(|_| !there && same_root) {
+                let mut gone = live.last.take();
+                gone["live"] = false.into();
+                events.push(json!({ "t": "event", "event": "capture-ended", "capture": gone }));
+            }
+            there
+        });
         events
     }
 }
@@ -985,7 +1037,7 @@ impl News {
 mod tests {
     use super::*;
     use crate::tests::{built_sink, free_port, state, wait_for};
-    use streamtap_host::proto::{HostMsg, TabInfo, TabSource, ALLOWED_ORIGIN};
+    use streamtap_host::proto::{HostMsg, TabInfo, TabSource, WatchState, ALLOWED_ORIGIN};
     use streamtap_testkit::api::{
         check_handshake, check_paired, pair, Client, Endpoint, Pairing, Wire,
     };
@@ -1057,6 +1109,7 @@ mod tests {
             tapping: false,
             active: false,
             source: Some(TabSource { group: None, state }),
+            watch: None,
         }
     }
 
@@ -1384,13 +1437,196 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    type Page = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>;
+
+    /// A page: its connection to the sink, with its hello said.
+    fn page(port: u16, token: &str, name: &str, keep: bool) -> Page {
+        use tungstenite::client::IntoClientRequest;
+        let mut request = format!("ws://127.0.0.1:{port}/")
+            .into_client_request()
+            .unwrap();
+        let origin = ALLOWED_ORIGIN.trim_end_matches('/').parse().unwrap();
+        request.headers_mut().insert("origin", origin);
+        let mut ws = wait_for("the sink", || {
+            tungstenite::connect(request.clone()).ok().map(|(ws, _)| ws)
+        });
+        let mut hello = json!({
+            "type": "hello", "token": token, "session": name, "url": "https://video.example/", "title": "x",
+        });
+        if !keep {
+            hello["keep"] = false.into();
+        }
+        append(&mut ws, &hello, b"");
+        ws
+    }
+
+    fn append(ws: &mut Page, header: &Value, bytes: &[u8]) {
+        let frame = crate::tests::frame(header, bytes);
+        ws.send(tungstenite::Message::binary(frame)).unwrap();
+    }
+
+    /// What a page appends: the init, or second `at`.
+    fn head(kind: &str, at: Option<usize>) -> Value {
+        json!({
+            "type": "segment", "sb": 1, "seq": at.map_or(1, |i| i + 2), "isInit": at.is_none(), "kind": kind,
+            "mime": format!("video/{kind}"), "timescale": 1000, "tfdt": at.map(|i| i * 1000),
+            "dur": at.map(|_| 1000),
+        })
+    }
+
+    fn video() -> streamtap_testkit::lavfi::Fragmented {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fixture = fixture.join("../streamtap-sink/tests/fixtures/switch-low.mp4");
+        streamtap_testkit::lavfi::Fragmented::new(&fs::read(fixture).unwrap())
+    }
+
+    /// Who may say `keep`, and what holds when nobody does.
+    #[test]
+    fn a_program_can_have_a_tab_only_watched_and_never_changes_that_unasked() {
+        let (st, dir, _server, at) = api("api-watch-start");
+        let (conn, sent) = browser(&st);
+        let program = paired(&st, &at, true).unwrap();
+        let mut c = Client::connect(&at, &program).unwrap();
+        {
+            let mut g = st.lock();
+            g.settings.port = free_port();
+            crate::launch_sink_locked(&st, &mut g, &built_sink()).unwrap();
+        }
+        let mut start = |tab: u32, more: Value| {
+            let mut ask = json!({ "t": "start", "session": format!("{conn}-{tab}") });
+            ask.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            c.ask(ask).unwrap()
+        };
+        // Its extension is too old: it would be kept.
+        let got = start(1, json!({ "keep": false }));
+        assert_eq!(got["code"], "unsupported", "{got}");
+        assert_eq!(sent.taps(), []);
+        let with = |id, drm, watch| TabInfo {
+            watch: Some(watch),
+            ..tab(id, drm, SourceState::Unknown)
+        };
+        let tabs = vec![
+            with(1, false, WatchState::Ready),
+            with(2, true, WatchState::Ready),
+            with(3, false, WatchState::Only),
+            with(4, false, WatchState::Refused),
+        ];
+        hub(&st).tabs(conn, tabs);
+        assert_eq!(start(2, json!({ "keep": false }))["code"], "drm");
+        for (tab, more) in [
+            (1, json!({ "keep": false })),
+            (1, json!({})),
+            (3, json!({})),
+            (4, json!({})),
+            (3, json!({ "keep": true })),
+        ] {
+            let got = start(tab, more);
+            assert_eq!(got["t"], "result", "{got}");
+        }
+        let wanted = [
+            HostMsg::tap_watched(1),
+            HostMsg::tap(1, true),
+            HostMsg::tap_watched(3),
+            HostMsg::tap_watched(4),
+            HostMsg::tap(3, true),
+        ];
+        assert_eq!(sent.taps(), wanted);
+        let got = c.ask(json!({ "t": "sessions" })).unwrap();
+        let said: Vec<&Value> = got["result"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| &s["watch"])
+            .collect();
+        assert_eq!(said, ["ready", "ready", "only", "refused"]);
+        st.shutdown();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The whole way of a page that is only watched: a program sees it run and end, and nothing of it stays.
+    #[test]
+    fn end_to_end_what_is_only_watched_runs_and_leaves_nothing() {
+        let (st, dir, _server, at) = api("api-watched");
+        let program = paired(&st, &at, true).unwrap();
+        let mut c = Client::connect(&at, &program).unwrap();
+        let (port, token) = {
+            let mut g = st.lock();
+            g.settings.port = free_port();
+            crate::launch_sink_locked(&st, &mut g, &built_sink()).unwrap();
+            (g.settings.port, g.settings.token.clone())
+        };
+        let root = st.lock().settings.captures_dir.clone();
+        c.ask(json!({ "t": "subscribe" })).unwrap();
+        let cut = video();
+        let watch = |name: &str| {
+            let mut ws = page(port, token.expose(), name, false);
+            let said = ws.read().unwrap().into_text().unwrap();
+            let said: Value = serde_json::from_str(said.as_str()).unwrap();
+            assert_eq!(said, json!({ "t": "hello", "keep": false }));
+            append(&mut ws, &head("mp4", None), &cut.init);
+            append(&mut ws, &head("mp4", Some(0)), &cut.media[0].bytes);
+            ws
+        };
+        let ws = watch("one");
+        let begun = c.event().unwrap();
+        assert_eq!(begun["event"], "capture-started");
+        assert_eq!(begun["capture"]["kept"], false);
+        let id = begun["capture"]["capture"].as_str().unwrap().to_owned();
+        let whole = wait_for("its media", || {
+            std::thread::sleep(LIST_AGE);
+            let got = c.ask(json!({ "t": "capture", "capture": id })).unwrap();
+            let media = &got["result"]["source_buffers"][0]["parts"][0]["segments"];
+            (*media == 1).then(|| got["result"].clone())
+        });
+        assert_eq!(
+            (&whole["folder"], &whole["result"]),
+            (&Value::Null, &Value::Null)
+        );
+        assert_eq!(
+            (&whole["live"], &whole["kept"]),
+            (&json!(true), &json!(false))
+        );
+        let held = wait_for("what it holds", || {
+            let held = crate::phones::held(port, &token).unwrap();
+            (held[0].bytes > cut.media[0].bytes.len() as u64).then_some(held)
+        });
+        assert_eq!((held.len(), held[0].capture.as_str()), (1, id.as_str()));
+        let got = c.ask(json!({ "t": "stream", "capture": id })).unwrap();
+        assert!(got["result"]["url"].as_str().is_some(), "{got}");
+        // The page goes, and with it the capture.
+        drop(ws);
+        let end = c.event().unwrap();
+        assert_eq!(
+            (&end["event"], &end["capture"]["capture"]),
+            (&json!("capture-ended"), &json!(id))
+        );
+        assert_eq!(
+            (&end["capture"]["live"], &end["capture"]["kept"]),
+            (&json!(false), &json!(false))
+        );
+        let live = root.join("live");
+        // The folder of them all goes with the last one.
+        let left = || fs::read_dir(&live).map_or(0, Iterator::count);
+        wait_for("its folder to go", || (left() == 0).then_some(()));
+        let got = c.ask(json!({ "t": "capture", "capture": id })).unwrap();
+        assert_eq!(got["code"], "not-found");
+
+        // The user stops the sink in the middle: it is killed, and cannot clear away what it wrote.
+        let _ws = watch("two");
+        wait_for("the second one", || (left() == 1).then_some(()));
+        st.lock().stop_sink();
+        assert_eq!(left(), 0);
+        st.shutdown();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The whole way: the page's connection fills the real sink, a paired program asks for the stream and reads it.
     #[test]
     #[allow(clippy::too_many_lines, reason = "one story, told in order")]
     fn end_to_end_a_paired_program_watches_a_running_capture() {
         use std::io::BufRead;
-        use streamtap_testkit::lavfi::Fragmented;
-        use tungstenite::client::IntoClientRequest;
 
         let (st, dir, _server, at) = api("api-stream");
         let program = paired(&st, &at, true).unwrap();
@@ -1414,24 +1650,7 @@ mod tests {
 
         let sink_token = st.lock().settings.token.expose().to_owned();
         // A page: its connection to the sink, and what it appends.
-        let page = |name: &str| {
-            let mut request = format!("ws://127.0.0.1:{port}/")
-                .into_client_request()
-                .unwrap();
-            let origin = ALLOWED_ORIGIN.trim_end_matches('/').parse().unwrap();
-            request.headers_mut().insert("origin", origin);
-            let mut ws = wait_for("the sink", || {
-                tungstenite::connect(request.clone()).ok().map(|(ws, _)| ws)
-            });
-            let hello = json!({
-                "type": "hello", "token": sink_token, "session": name, "url": "https://video.example/", "title": "x",
-            });
-            ws.send(tungstenite::Message::binary(crate::tests::frame(
-                &hello, b"",
-            )))
-            .unwrap();
-            ws
-        };
+        let page = |name: &str| page(port, &sink_token, name, true);
         let running = |name: &str| {
             wait_for("the capture", || {
                 let found = fs::read_dir(&root).ok()?.flatten().find_map(|e| {
@@ -1442,23 +1661,7 @@ mod tests {
                 found
             })
         };
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let fixture = fixture.join("../streamtap-sink/tests/fixtures/switch-low.mp4");
-        let video = fs::read(fixture).unwrap();
-        let cut = Fragmented::new(&video);
-        let head = |kind: &str, at: Option<usize>| {
-            json!({
-                "type": "segment", "sb": 1, "seq": at.map_or(1, |i| i + 2), "isInit": at.is_none(), "kind": kind,
-                "mime": format!("video/{kind}"), "timescale": 1000, "tfdt": at.map(|i| i * 1000),
-                "dur": at.map(|_| 1000),
-            })
-        };
-        let append = |ws: &mut tungstenite::WebSocket<_>, header: &Value, bytes: &[u8]| {
-            ws.send(tungstenite::Message::binary(crate::tests::frame(
-                header, bytes,
-            )))
-            .unwrap();
-        };
+        let cut = video();
 
         let mut other = page("webm");
         append(&mut other, &head("webm", Some(0)), b"\x1f\x43\xb6\x75\x80");

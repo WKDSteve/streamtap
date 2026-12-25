@@ -21,6 +21,7 @@
     "allow-browser-revoke",
     "allow-browser-tap",
     "allow-browser-sources",
+    "allow-watched",
     "allow-phone-pair",
     "allow-phone-devices",
     "allow-phone-revoke"

@@ -34,6 +34,9 @@ alone, by design. Respect the terms of the sites you use it on; see the
   the app after you approve it there and receives port and token by itself, and the app
   lists the tabs that hold a video so you pick the one to capture. See "Connect browser"
   in [desktop/README.md](desktop/README.md) and [extension/README.md](extension/README.md).
+- Only watching (code done, hand run in Chrome pending): a tab can be watched live without keeping it. Its media is on
+  the disk only for as long as the live stream can go back, and all of it is deleted at the end. Other programs can
+  ask for it too, see [docs/API.md](docs/API.md).
 - Mobile (Firefox for Android, in progress, own devices only, no store): the extension has a
   source policy, on by default on the desktop too, that taps released sources and unlisted sites
   and keeps groups such as obfuscated services and social media locked until you unlock them
@@ -172,6 +175,7 @@ git ls-files -z 'extension/*.js' 'extension/*.mjs' 'desktop/scripts/*.mjs' 'desk
 node extension/scripts/test-hook.mjs
 node extension/scripts/test-content.mjs
 node extension/scripts/test-pairing.mjs
+node extension/scripts/test-watch.mjs           # a tab that is only watched: nothing leaves before the sink promised to keep nothing
 node extension/scripts/test-timers.mjs           # every setTimeout of the shipped code says why it waits
 node desktop/scripts/test-sink-link.mjs
 node desktop/scripts/test-app-ui.mjs
