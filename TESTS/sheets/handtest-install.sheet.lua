@@ -7,7 +7,7 @@ return {
   task = "streamtap/abnahme-runde-streamtap-in-der-echten-app-im-browser-und-an",
   engine = "manual",
   steps = {
-    { ask = "The install script of the release zip installs for this user only, without asking for admin rights?" },
+    { ask = "`bin\\streamtap-app.exe install` of the unpacked release zip installs for this user only, without asking for admin rights?" },
     { ask = "The Start menu has a streamtap entry, and it starts the app?" },
     { ask = "The app finds its sink beside it (no 'sink not found' warning) and Start runs it?" },
     { ask = "Uninstall removes the program and the Start menu entry, and leaves the captures folder alone?" },

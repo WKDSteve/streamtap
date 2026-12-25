@@ -3279,6 +3279,7 @@ dependencies = [
  "qrcode",
  "serde",
  "serde_json",
+ "sha2",
  "streamtap-core",
  "streamtap-host",
  "streamtap-testkit",

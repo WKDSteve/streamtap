@@ -7,18 +7,20 @@ Packs the release zip from programs that already exist (stand-ins that are copie
 build you name with -BuildDir: nothing is built) and checks:
 
 - the zip holds exactly the programs in bin/, the files Chrome needs of the extension (no tests, no
-  README, no keys), install.ps1, uninstall.ps1, LICENSE, README.md and VERSION, with forward slashes
+  README, no keys), LICENSE, README.md and VERSION, no script, with forward slashes
   and the bytes of the sources;
 - SHA256SUMS names the zip with its real SHA-256, and packing twice gives the same bytes;
 - the file names and version labels of a release and of the rolling build, and what is refused
   (a version that is not the one of Cargo.toml or tauri.conf.json, a rolling build without a commit,
   a missing or empty program, a key file or a file of an unexpected type in the extension, a manifest
   that names a file that is not there);
-- the zip unpacked into a folder, and its install.ps1 run into temp places (a throw-away registry
-  root, a temp Start menu and install folder; the account's own are never touched), then the
-  installed uninstall.ps1 run;
+- with -AppExe (or -BuildDir), as only the real app can do it: the unpacked zip installs itself
+  ("bin\streamtap-app.exe install") into temp places (a throw-away registry root, a temp Start menu and
+  install folder; the account's own are never touched), over an install of the time of the scripts too;
+  scripts/build-install.ps1 and scripts/uninstall.ps1 do the same from the checkout; and
+  "--remove-data" takes the app's own files and no capture;
 - the entry of Settings > Apps: its command is the installed app with --uninstall and names no
-  PowerShell, no shell and no script; with -AppExe (or -BuildDir) that command is run as it stands
+  PowerShell, no shell and no script; it is run as it stands
   against a temp install: refused while a program runs from it, then the programs, the extension, the
   shortcuts, the browser registration that leads there and the entry are gone, the registration of
   another copy stays, and the app has moved its own file to the temp folder of the test.
@@ -56,7 +58,7 @@ $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $root = Split-Path -Parent $here
 $id = [Guid]::NewGuid().ToString('N')
-# A space and a non-ASCII letter in every place, as test-install.ps1 does.
+# A space and a non-ASCII letter in every place: both have broken install scripts before.
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("streamtap test-release $([char]0xFC)-$id")
 $regRoot = "HKCU:\Software\streamtap-test-release-$id"
 New-Item -ItemType Directory -Path $tmp | Out-Null
@@ -93,6 +95,24 @@ function Invoke-Child([string] $Script, [string[]] $Arguments, [string] $Shell =
     try {
         $env:CLAUDECODE = $null
         $output = & $Shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Script @Arguments @extra 2>&1 | Out-String
+        $code = $LASTEXITCODE
+    }
+    finally {
+        $env:CLAUDECODE = $saved
+    }
+    return [pscustomobject]@{ Code = $code; Text = $output }
+}
+
+# The app $Exe with $Arguments, its output and exit code (the child runs without CLAUDECODE; the pipe
+# makes PowerShell wait for a window program).
+function Invoke-App([string] $Exe, [string[]] $Arguments) {
+    $extra = @()
+    if ($elevated) { $extra = @('--allow-elevated') }
+    $saved = $env:CLAUDECODE
+    $ErrorActionPreference = 'Continue'
+    try {
+        $env:CLAUDECODE = $null
+        $output = & $Exe @Arguments @extra 2>&1 | Out-String
         $code = $LASTEXITCODE
     }
     finally {
@@ -165,13 +185,14 @@ function Get-ExtensionShipped([string] $Dir) {
 function Test-Archive([string] $Path, [string] $Programs, [string] $Label, [string] $Title) {
     $names = Get-ZipEntryName $Path
     $expected = @('bin/streamtap-app.exe', 'bin/streamtap-sink.exe', 'bin/streamtap-host.exe',
-        'install.ps1', 'uninstall-entry.ps1', 'uninstall.ps1', 'LICENSE', 'README.md', 'VERSION') + (Get-ExtensionShipped (Join-Path $root 'extension'))
+        'LICENSE', 'README.md', 'VERSION') + (Get-ExtensionShipped (Join-Path $root 'extension'))
     $missing = @($expected | Where-Object { $names -cnotcontains $_ })
     $unexpected = @($names | Where-Object { $expected -cnotcontains $_ })
-    Write-Check ($missing.Count -eq 0 -and $unexpected.Count -eq 0) "$Title holds exactly the programs, the extension files, the scripts, LICENSE, README.md and VERSION"
+    Write-Check ($missing.Count -eq 0 -and $unexpected.Count -eq 0) "$Title holds exactly the programs, the extension files, LICENSE, README.md and VERSION"
     if ($missing.Count -or $unexpected.Count) { Write-Output "  missing: $($missing -join ', ')  unexpected: $($unexpected -join ', ')" }
     Write-Check (@($names | Where-Object { $_ -match '\\' -or $_ -match '^/' -or $_ -match '\.\.' }).Count -eq 0) "$Title uses forward slashes and no path that leaves its folder"
     Write-Check (@($names | Where-Object { $_ -match '^extension/(scripts|README)' -or $_ -match '\.(pem|key|crx|map)$|test' }).Count -eq 0) "$Title ships no test, no README and no key of the extension"
+    Write-Check (@($names | Where-Object { $_ -match '\.(ps1|psm1|bat|cmd|vbs|sh)$' }).Count -eq 0) "$Title holds no script"
     Write-Check ($names -cnotcontains 'SHA256SUMS') "$Title does not hold the checksums of itself"
     $ordered = @($names)
     [Array]::Sort($ordered, [StringComparer]::Ordinal)
@@ -184,16 +205,14 @@ function Test-Archive([string] $Path, [string] $Programs, [string] $Label, [stri
         if ((Get-Sha (Join-Path $dir "bin\$name.exe")) -ne (Get-Sha (Join-Path $Programs "$name.exe"))) { $same = $false }
     }
     Write-Check $same "$Title carries the bytes of the programs"
-    $sources = @{ 'install.ps1' = (Join-Path $here 'install.ps1'); 'uninstall.ps1' = (Join-Path $here 'uninstall.ps1'); 'LICENSE' = (Join-Path $root 'LICENSE')
-        'uninstall-entry.ps1' = (Join-Path $here 'uninstall-entry.ps1')
-        'README.md' = (Join-Path $here 'release-readme.md') }
+    $sources = @{ 'LICENSE' = (Join-Path $root 'LICENSE'); 'README.md' = (Join-Path $here 'release-readme.md') }
     # Every file of the extension, not just two of them.
     foreach ($rel in Get-ExtensionShipped (Join-Path $root 'extension')) { $sources[$rel.Replace('/', '\')] = Join-Path $root $rel.Replace('/', '\') }
     $sameSources = $true
     foreach ($key in $sources.Keys) {
         if ((Get-Sha (Join-Path $dir $key)) -ne (Get-Sha $sources[$key])) { $sameSources = $false }
     }
-    Write-Check $sameSources "$Title carries the scripts, LICENSE, README.md and every extension file of the checkout unchanged"
+    Write-Check $sameSources "$Title carries LICENSE, README.md and every extension file of the checkout unchanged"
     Write-Check ((Get-Content -LiteralPath (Join-Path $dir 'VERSION') -Raw) -ceq "$Label`n") "$Title says its version is $Label"
     $script:archiveDir = $dir
 }
@@ -213,7 +232,7 @@ function Test-ExtensionComplete([string] $ExtensionDir) {
 function Copy-FakeRoot([string] $Name) {
     $fake = Join-Path $tmp $Name
     New-Item -ItemType Directory -Path (Join-Path $fake 'scripts'), (Join-Path $fake 'desktop\crates\streamtap-app') | Out-Null
-    foreach ($file in 'package-release.ps1', 'install.ps1', 'uninstall-entry.ps1', 'uninstall.ps1', 'release-readme.md') {
+    foreach ($file in 'package-release.ps1', 'release-readme.md') {
         Copy-Item -LiteralPath (Join-Path $here $file) -Destination (Join-Path $fake "scripts\$file")
     }
     foreach ($file in 'Cargo.toml', 'tauri.conf.json') {
@@ -423,51 +442,51 @@ try {
     $r = Invoke-Package @{ BuildDir = $BuildDir; NoZip = $true }
     Write-Check (-not $r.Ok -and $r.Text -match 'give -StageDir') '-NoZip without a stage folder is refused'
 
-    # 8. The unpacked zip installs and uninstalls (Windows PowerShell 5.1 runs the install: the one Windows has).
-    $places = @('-InstallDir', $install, '-StartMenuDir', $startMenu, '-DesktopDir', $desktopDir, '-RegistryRoot', $regRoot)
+    # 8. The unpacked zip installs itself, and the entry of Settings > Apps, run as it stands, removes it.
+    $places = @('--install-dir', $install, '--start-menu-dir', $startMenu, '--desktop-dir', $desktopDir, '--registry-root', $regRoot)
     $entryKey = "$regRoot\Microsoft\Windows\CurrentVersion\Uninstall\streamtap"
-    $r = Invoke-Child (Join-Path $dir1 'install.ps1') $places -Shell $windowsPowerShell
-    Write-Check ($r.Code -eq 0) 'install.ps1 of the unpacked zip installs'
-    if ($r.Code -ne 0) { Write-Output $r.Text }
-    $installedTree = @(Get-ChildItem -LiteralPath $install -Recurse -File | ForEach-Object { $_.FullName.Substring($install.Length + 1).Replace('\', '/') } | Sort-Object)
-    $zipTree = @(Get-ZipEntryName $zip1 | Where-Object { $_ -cne 'install.ps1' -and $_ -cne 'uninstall-entry.ps1' } | Sort-Object)
-    Write-Check (($installedTree -join '|') -ceq ($zipTree -join '|')) 'the install holds exactly the zip but install.ps1 and uninstall-entry.ps1'
-    $entry = Get-ItemProperty -LiteralPath "$regRoot\Microsoft\Windows\CurrentVersion\Uninstall\streamtap" -ErrorAction SilentlyContinue
-    Write-Check ($null -ne $entry -and $entry.DisplayVersion -eq $version -and $entry.InstallLocation -eq $install) 'the Settings > Apps entry says the version of the zip'
-    Write-Check (Test-ExtensionComplete (Join-Path $install 'extension')) 'the installed extension is complete: Load unpacked can take it'
-    $entryCommand = "`"$(Join-Path $install 'bin\streamtap-app.exe')`" --uninstall --start-menu-dir `"$startMenu`" --desktop-dir `"$desktopDir`" --registry-root `"$regRoot`""
-    Write-Check ($null -ne $entry -and $entry.UninstallString -ceq $entryCommand) 'the entry runs the installed app with --uninstall (the places only because they are not the account''s own)'
-    if ($null -ne $entry -and $entry.UninstallString -cne $entryCommand) { Write-Output "  it is: $($entry.UninstallString)" }
-    Write-Check ($null -ne $entry -and $entry.UninstallString -notmatch '(powershell|pwsh|cmd)\.exe|\.ps1|-File') 'and names no PowerShell, no shell and no script'
-    $problems = @(Test-UninstallEntry -RegistryRoot $regRoot -Name 'streamtap' -DisplayName 'streamtap' -Version $version -InstallDir $install `
-            -App (Join-Path $install 'bin\streamtap-app.exe') -StartMenuDir $startMenu -DesktopDir $desktopDir)
-    Write-Check ($problems.Count -eq 0) 'the entry is the one of the release kit'
-    if ($problems.Count) { $problems | ForEach-Object { Write-Output "  $_" } }
-    $r = Invoke-Child (Join-Path $install 'uninstall.ps1') $places
-    Write-Check ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $install) -and -not (Test-Path -LiteralPath (Join-Path $startMenu 'streamtap.lnk'))) 'the installed uninstall.ps1 removes it all'
-    Write-Check (-not (Test-Path -LiteralPath $entryKey)) 'and the Settings > Apps entry'
-
-    # 8b. The entry of Settings > Apps, run as it stands: the real app removes the install it lies in.
     if (-not $AppExe -and $PSBoundParameters.ContainsKey('BuildDir')) { $AppExe = Join-Path $BuildDir 'streamtap-app.exe' }
     if (-not $AppExe) {
-        Write-Output 'skip the entry of Settings > Apps run by the app itself (no -AppExe, no -BuildDir)'
+        Write-Output 'skip the install and the uninstall, which the app itself does (no -AppExe, no -BuildDir)'
     }
     else {
         if (-not (Test-Path -LiteralPath $AppExe -PathType Leaf)) { throw "no such program: $AppExe" }
         $script:appTemp = Join-Path $tmp 'app temp'
         New-Item -ItemType Directory -Path $script:appTemp | Out-Null
+        # The zip with the real app in it; its host is a program that can simply wait (a real one would talk to a browser).
         $real = Join-Path $tmp 'real payload'
         Copy-Item -LiteralPath $dir1 -Destination $real -Recurse
         Copy-Item -LiteralPath $AppExe -Destination (Join-Path $real 'bin\streamtap-app.exe') -Force
-        # The host of this install is a program that can simply wait (a real host would talk to a browser).
         Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32\cmd.exe') -Destination (Join-Path $real 'bin\streamtap-host.exe') -Force
-        $realInstaller = Join-Path $real 'install.ps1'
+        $installer = Join-Path $real 'bin\streamtap-app.exe'
         $app = Join-Path $install 'bin\streamtap-app.exe'
         $hostExe = Join-Path $install 'bin\streamtap-host.exe'
-        $r = Invoke-Child $realInstaller ($places + '-DesktopShortcut') -Shell $windowsPowerShell
-        Write-Check ($r.Code -eq 0 -and (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath (Join-Path $desktopDir 'streamtap.lnk'))) 'an install with the real app'
+
+        # Over an install of the time of the scripts: programs beside bin\, a file the extension no longer has, and
+        # an uninstall.ps1 that somebody changed (it is not one a release had, so it stays and is named).
+        New-Item -ItemType Directory -Path (Join-Path $install 'extension\src') -Force | Out-Null
+        foreach ($name in 'streamtap-app.exe', 'streamtap-sink.exe', 'extension\src\gone.js', 'uninstall.ps1') { Set-Content -LiteralPath (Join-Path $install $name) -Value 'old' }
+        Set-Content -LiteralPath (Join-Path $install 'VERSION') -Value '0.0.1'
+        $r = Invoke-App $installer (@('install', '--desktop-shortcut') + $places)
+        Write-Check ($r.Code -eq 0 -and (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath (Join-Path $startMenu 'streamtap.lnk')) -and (Test-Path -LiteralPath (Join-Path $desktopDir 'streamtap.lnk'))) 'the app in the unpacked zip installs it, over an older install'
         if ($r.Code -ne 0) { Write-Output $r.Text }
-        $command = [string](Get-ItemProperty -LiteralPath $entryKey).UninstallString
+        Write-Check ((Test-Path -LiteralPath (Join-Path $install 'uninstall.ps1')) -and $r.Text -match 'kept .*uninstall\.ps1') 'an uninstall.ps1 that no release had stays, and is named'
+        Remove-Item -LiteralPath (Join-Path $install 'uninstall.ps1')
+        $installedTree = @((Get-Tree $install).Replace('\', '/') -split '\|' | Sort-Object)
+        $zipTree = @(Get-ZipEntryName $zip1 | Sort-Object)
+        Write-Check (($installedTree -join '|') -ceq ($zipTree -join '|')) 'the install then holds exactly the zip: what the older one had besides is gone'
+        Write-Check ($r.Text -match 'Load unpacked') 'and says where the extension is'
+        $entry = Get-ItemProperty -LiteralPath $entryKey -ErrorAction SilentlyContinue
+        Write-Check (Test-ExtensionComplete (Join-Path $install 'extension')) 'the installed extension is complete: Load unpacked can take it'
+        $entryCommand = "`"$app`" --uninstall --start-menu-dir `"$startMenu`" --desktop-dir `"$desktopDir`" --registry-root `"$regRoot`""
+        Write-Check ($null -ne $entry -and $entry.UninstallString -ceq $entryCommand) 'the entry runs the installed app with --uninstall (the places only because they are not the account''s own)'
+        if ($null -ne $entry -and $entry.UninstallString -cne $entryCommand) { Write-Output "  it is: $($entry.UninstallString)" }
+        Write-Check ($null -ne $entry -and $entry.UninstallString -notmatch '(powershell|pwsh|cmd)\.exe|\.ps1|-File|remove-data') 'and names no PowerShell, no shell, no script and no data'
+        $problems = @(Test-UninstallEntry -RegistryRoot $regRoot -Name 'streamtap' -DisplayName 'streamtap' -Version $version -InstallDir $install `
+                -App $app -StartMenuDir $startMenu -DesktopDir $desktopDir)
+        Write-Check ($problems.Count -eq 0) 'the entry is the one of the release kit'
+        if ($problems.Count) { $problems | ForEach-Object { Write-Output "  $_" } }
+        $command = [string]$entry.UninstallString
         $wanted = Get-Tree $install
 
         # The browsers as the app registers them: Chrome starts the host of this install, Edge the one of a checkout.
@@ -493,7 +512,7 @@ try {
         # The whole of it: bin\ and the extension, the rest of a cut short install, a program of the layout
         # before bin\, both shortcuts, the registration that leads here, the entry; and the app itself,
         # which is moved to the temp folder.
-        foreach ($name in 'bin\streamtap-sink.exe.old', 'uninstall.ps1.new', 'streamtap-host.exe') { Set-Content -LiteralPath (Join-Path $install $name) -Value 'left' }
+        foreach ($name in 'bin\streamtap-sink.exe.old', 'LICENSE.new', 'streamtap-host.exe') { Set-Content -LiteralPath (Join-Path $install $name) -Value 'left' }
         Set-Content -LiteralPath (Join-Path $script:appTemp 'streamtap-app-removed-1.exe') -Value 'left by an earlier removal'
         $r = Invoke-Entry $command
         Write-Check ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $install)) 'the entry removes the install: the programs, the extension, the files and the folder'
@@ -506,6 +525,46 @@ try {
         Write-Check ($moved.Count -eq 1 -and $moved[0].Name -match '^streamtap-app-removed-[0-9]+\.exe$' -and $moved[0].Name -ne 'streamtap-app-removed-1.exe' -and (Get-Sha $moved[0].FullName) -eq (Get-Sha $AppExe)) 'the app moved itself to the temp folder (it cannot delete its own file) and took the one an earlier removal left'
         if ($moved.Count -ne 1) { Write-Output "  the temp folder holds: $(($moved | ForEach-Object { $_.Name }) -join ', ')" }
         Write-Check ($r.Text -match 'removed the Settings > Apps entry' -and $r.Text -match 'were not touched') 'and says what it removed and what stays'
+
+        # From the checkout: build-install.ps1 with a build that is there, and uninstall.ps1 -RemoveData. Windows
+        # PowerShell 5.1 runs both, the one every Windows has. The data folders are the ones of the test (the variables).
+        $realBuild = Join-Path $tmp 'real build'
+        New-Item -ItemType Directory -Path $realBuild | Out-Null
+        Copy-Item -Path (Join-Path $real 'bin\*.exe') -Destination $realBuild
+        $r = Invoke-Child (Join-Path $here 'build-install.ps1') @('-BuildDir', $realBuild) -Shell $windowsPowerShell
+        Write-Check ($r.Code -eq 0 -and (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $entryKey)) 'build-install.ps1 installs a build that is there'
+        if ($r.Code -ne 0) { Write-Output $r.Text }
+        $roaming = Join-Path $tmp 'roaming'
+        $local = Join-Path $tmp 'local'
+        New-Item -ItemType Directory -Force -Path (Join-Path $roaming 'captures'), (Join-Path $local 'EBWebView') | Out-Null
+        foreach ($name in 'config.json', 'pairings.json', 'api-secret.json', 'captures\video.ts', 'notes.txt') { Set-Content -LiteralPath (Join-Path $roaming $name) -Value 'x' }
+        Set-Content -LiteralPath (Join-Path $local 'EBWebView\cache.dat') -Value 'x'
+        # Edge names a host of a checkout, with its manifest in the data; Brave names a manifest that lies elsewhere.
+        $edge = Add-Registration 'edge' 'Microsoft\Edge' (Join-Path $tmp 'checkout\streamtap-host.exe')
+        $elsewhere = Join-Path $tmp 'elsewhere.json'
+        Copy-Item -LiteralPath $edge.Manifest -Destination $elsewhere
+        $braveKey = "$regRoot\BraveSoftware\Brave-Browser\NativeMessagingHosts\io.github.wkdsteve.streamtap"
+        New-Item -Path $braveKey -Value $elsewhere -Force | Out-Null
+        $data = Get-Tree $roaming
+
+        # Something answers on the port the bridge of a running app names.
+        $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 0)
+        $listener.Start()
+        try {
+            Set-Content -LiteralPath (Join-Path $roaming 'bridge.json') -Value "{`"port`": $($listener.LocalEndpoint.Port)}"
+            $r = Invoke-Child (Join-Path $here 'uninstall.ps1') @('-RemoveData') -Shell $windowsPowerShell
+        }
+        finally { $listener.Stop() }
+        Remove-Item -LiteralPath (Join-Path $roaming 'bridge.json')
+        Write-Check ($r.Code -ne 0 -and $r.Text -match 'still runs' -and (Get-Tree $roaming) -ceq $data -and (Test-Path -LiteralPath $app)) 'the data stays, and the install, while a streamtap runs'
+        $r = Invoke-Child (Join-Path $here 'uninstall.ps1') @('-RemoveData') -Shell $windowsPowerShell
+        Write-Check ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $install) -and -not (Test-Path -LiteralPath $entryKey)) 'uninstall.ps1 -RemoveData removes the install'
+        if ($r.Code -ne 0) { Write-Output $r.Text }
+        Write-Check ((Get-Tree $roaming) -ceq 'captures\video.ts|notes.txt' -and -not (Test-Path -LiteralPath $local)) 'and the app''s own files, no capture and no file of yours'
+        Write-Check ($r.Text -match 'removes, besides the program' -and $r.Text.IndexOf('removes, besides') -lt $r.Text.IndexOf('removed ')) 'and says before what goes'
+        Write-Check (-not (Test-Path -LiteralPath $edge.Key) -and (Test-Path -LiteralPath $braveKey) -and (Test-Path -LiteralPath $elsewhere)) 'a browser key goes only when its manifest lies in the data'
+        $r = Invoke-Child (Join-Path $here 'uninstall.ps1') @() -Shell $windowsPowerShell
+        Write-Check ($r.Code -eq 0 -and $r.Text -match 'nothing to do') 'a second run finds nothing to do'
 
         # A folder that is no install loses nothing: no VERSION in it, or the app not in its bin\.
         $loose = Join-Path $tmp 'loose'

@@ -1,23 +1,22 @@
 //! `streamtap-app install`: the app puts its own release in place, in its own process.
 //!
-//! The counterpart of `streamtap-app --uninstall` (`uninstall.rs`) and the replacement of
-//! `scripts/install.ps1`, which needs `-ExecutionPolicy Bypass` and an unblocked zip (`NREL-19`).
+//! The counterpart of `streamtap-app --uninstall` (`uninstall.rs`): the release zip holds no script, which
+//! would need `-ExecutionPolicy Bypass` and an unblocked zip (`NREL-19`).
 //! The work is `appkit-install`'s: the payload is checked before anything is written, the files go
 //! in place all-or-nothing, then the Start menu shortcut, the optional desktop shortcut and the
 //! Settings > Apps entry are made; a step that fails takes the earlier ones back. Here is what
 //! only streamtap has: the layout of its release, where the places come from (the options and the
-//! `STREAMTAP_*` variables `install.ps1` reads), a stricter look at the target folder, the
-//! refusals of an elevated session and of running programs, and the two notes at the end (no
-//! ffmpeg, a browser that starts the host of another copy).
-//!
-//! `install.ps1` stays the installer of the zip until the next step of the task
-//! `streamtap/streamtap-app-install-unterbefehl-install-uninstall-zip-nur`.
+//! `STREAMTAP_*` variables), a stricter look at the target folder, the refusals of an elevated
+//! session and of running programs, the `uninstall.ps1` an earlier release left (`old_script.rs`),
+//! and what is said at the end (the extension, no ffmpeg, a browser that starts the host of another
+//! copy).
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use appkit_core::console;
 use appkit_install::{Places, Product};
 
 /// The programs of a release, each in `bin\`.
@@ -27,7 +26,7 @@ pub(crate) const PROGRAMS: [&str; 3] = [
     "streamtap-host.exe",
 ];
 
-/// streamtap as the release zip holds it (and as `scripts/install.ps1` lays it out).
+/// streamtap as the release zip holds it.
 pub(crate) const PRODUCT: Product = Product {
     name: "streamtap",
     display_name: "streamtap",
@@ -37,18 +36,8 @@ pub(crate) const PRODUCT: Product = Product {
     program: "streamtap-app.exe",
     program_dir: "bin",
     programs: &PROGRAMS,
-    top_level: &[
-        "bin",
-        "extension",
-        "install.ps1",
-        "uninstall-entry.ps1",
-        "uninstall.ps1",
-        "LICENSE",
-        "README.md",
-        "VERSION",
-    ],
-    // The installer itself and the text of the entry it writes.
-    not_installed: &["install.ps1", "uninstall-entry.ps1"],
+    top_level: &["bin", "extension", "LICENSE", "README.md", "VERSION"],
+    not_installed: &[],
     required: &["extension/manifest.json"],
     swept_dirs: &["extension"],
     // The programs of the layout before `bin\`.
@@ -127,7 +116,7 @@ pub(crate) fn place(dir: &str) -> Result<PathBuf, String> {
     Ok(whole.components().collect())
 }
 
-/// The key below `HKEY_CURRENT_USER` that `root` names (`HKCU:\Software`, as `install.ps1` takes it).
+/// The key below `HKEY_CURRENT_USER` that `root` names (`HKCU:\Software`, as PowerShell writes it).
 fn registry_root(root: &str) -> Result<String, String> {
     let root = root.trim_end_matches('\\');
     [r"HKCU:\", r"Registry::HKEY_CURRENT_USER\"]
@@ -206,8 +195,8 @@ fn places(
 }
 
 /// Whether `dir` holds a streamtap install: a program of ours (also an `.new`/`.old` left by a cut
-/// short install), in `bin\` or in the layout before it, or the `VERSION` and `uninstall.ps1` of a
-/// release.
+/// short install), in `bin\` or in the layout before it, or the `VERSION` and `uninstall.ps1` of an
+/// earlier release.
 fn is_installation(dir: &Path) -> bool {
     let program = PROGRAMS.iter().any(|name| {
         ["", ".new", ".old"].iter().any(|suffix| {
@@ -250,7 +239,20 @@ fn install_with(
 ) -> Result<Vec<String>, String> {
     let payload = appkit_install::read_payload(&PRODUCT, payload_dir)?;
     check_target(&places.install)?;
-    Ok(appkit_install::install(&PRODUCT, &payload, places, system)?.said)
+    let mut said = appkit_install::install(&PRODUCT, &payload, places, system)?.said;
+    let script = crate::old_script::remove(&places.install);
+    for file in script.removed {
+        said.push(format!(
+            "removed {file} (the program removes itself: Settings > Apps)"
+        ));
+    }
+    said.extend(script.kept);
+    said.push("your settings, pairings and captures were not touched".to_owned());
+    said.push(format!(
+        "next: load the extension in the browser (chrome://extensions, Developer mode, Load unpacked) from {}, then open streamtap from the Start menu and use Connect browser",
+        places.install.join("extension").display()
+    ));
+    Ok(said)
 }
 
 /// The programs of an install in `dir` (in `bin\` or in the layout before it) that Windows holds
@@ -410,7 +412,7 @@ fn install_native(
 }
 
 fn usage(why: &str) -> ExitCode {
-    eprintln!("streamtap-app install: {why}");
+    console::report("streamtap-app install", why);
     eprintln!(
         "usage: streamtap-app install [--payload <folder>] [--install-dir <folder>] [--start-menu-dir <folder>]\n\
          \x20                        [--desktop-shortcut] [--desktop-dir <folder>] [--allow-elevated] [--registry-root HKCU:\\<key>]"
@@ -421,12 +423,14 @@ fn usage(why: &str) -> ExitCode {
 /// `streamtap-app install`. The payload is the unpacked release (default: the folder above the
 /// `bin\` this program runs from).
 pub(crate) fn run(args: impl Iterator<Item = String>) -> ExitCode {
+    // A release is a window program: without this a terminal would show nothing of it.
+    console::attach_parent();
     let options = match parse(args) {
         Ok(options) => options,
         Err(why) => return usage(&why),
     };
     if let Some(why) = appkit_install::session_problem() {
-        eprintln!("streamtap-app install: {why}");
+        console::report("streamtap-app install", &why);
         return ExitCode::FAILURE;
     }
     let payload_dir = options.payload.as_ref().map(PathBuf::from).or_else(|| {
@@ -451,7 +455,7 @@ pub(crate) fn run(args: impl Iterator<Item = String>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(why) => {
-            eprintln!("streamtap-app install: {why}");
+            console::report("streamtap-app install", &why);
             ExitCode::FAILURE
         }
     }
@@ -531,13 +535,7 @@ mod tests {
         }
         dir.put("extension/manifest.json", "new");
         dir.put("VERSION", &format!("{version}\n"));
-        for name in [
-            "LICENSE",
-            "README.md",
-            "uninstall.ps1",
-            "install.ps1",
-            "uninstall-entry.ps1",
-        ] {
+        for name in ["LICENSE", "README.md"] {
             dir.put(name, "new");
         }
         dir
@@ -579,7 +577,6 @@ mod tests {
 
         let app = places.install.join("bin").join("streamtap-app.exe");
         assert!(app.is_file());
-        assert!(!places.install.join("install.ps1").exists());
         for dir in ["menu", "desk"] {
             let link = root.0.join(dir).join("streamtap.lnk");
             assert!(link.is_file(), "{}", link.display());
@@ -615,6 +612,35 @@ mod tests {
         assert_eq!(numbers["NoModify"], 1);
         assert_eq!(numbers["NoRepair"], 1);
         assert!(numbers.contains_key("EstimatedSize"));
+    }
+
+    /// The zip of a release before this one, or a file somebody put beside the programs.
+    #[test]
+    fn a_release_holds_no_script() {
+        let payload = release("1.2.3");
+        payload.put("install.ps1", "x");
+        let root = Scratch::new("places");
+        let places = test_places(&root.0, false);
+        let why = install_with(&payload.0, &places, &mut StandIn::default()).unwrap_err();
+        assert!(why.contains("holds 'install.ps1'"), "{why}");
+        assert!(!places.install.exists());
+    }
+
+    #[test]
+    fn a_script_in_the_install_that_no_release_had_stays_and_is_named() {
+        let payload = release("1.2.3");
+        let root = Scratch::new("places");
+        root.put("app/VERSION", "1.0.0\n");
+        root.put("app/uninstall.ps1", "mine");
+        let places = test_places(&root.0, false);
+        let said = install_with(&payload.0, &places, &mut StandIn::default()).unwrap();
+        assert!(places.install.join("uninstall.ps1").is_file());
+        assert!(
+            said.iter()
+                .any(|line| line.starts_with("kept ") && line.contains("uninstall.ps1")),
+            "{said:?}"
+        );
+        assert!(said.iter().any(|line| line.contains("Load unpacked")));
     }
 
     #[test]

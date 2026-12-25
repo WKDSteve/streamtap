@@ -2,13 +2,12 @@
 # opens, installs from and clicks through before publishing it (rule NREL-07). Nothing here
 # publishes.
 #
-# What it makes (a zip with install scripts, not a setup.exe: an unsigned setup is stopped by SmartScreen
-# like the programs themselves, and install.ps1 already does the per-user install):
-#   streamtap-X.Y.Z-x86_64-pc-windows-msvc.zip   bin\ (app, sink, host), extension\, install.ps1,
-#                                                uninstall.ps1, LICENSE, README.md, VERSION
+# What it makes (a zip whose program installs itself, not a setup.exe: an unsigned setup is stopped by SmartScreen
+# like the programs themselves, and "streamtap-app.exe install" already does the per-user install):
+#   streamtap-X.Y.Z-x86_64-pc-windows-msvc.zip   bin\ (app, sink, host), extension\, LICENSE, README.md, VERSION
 #   SHA256SUMS                                   the checksum of the zip
-# The kit's own stamped install.ps1 is not used: it needs a program with an `install` command (kind hub) or a
-# setup (nsis, inno), and a multi-file zip with the extension is neither. The install script is in the zip.
+# The kit's own stamped install.ps1 is not used: it is for a single program (kind hub) or a setup (nsis, inno), and a
+# zip with several files is neither. No script is in the zip.
 #
 # Runs on the self-hosted Windows runner of the maintainer (`runs-on: [self-hosted, windows]`, by the
 # author's choice), so only Windows is built. The release-kit actions run there by Git Bash. appkit is public and read
@@ -134,9 +133,9 @@ jobs:
           name="streamtap-${VERSION}-x86_64-pc-windows-msvc.zip"
           test -f "dist/$name"
           echo "file=dist/$name" >> "$GITHUB_OUTPUT"
-      # What the archive holds, without installing it on the runner: the zip is unpacked into a temp folder, its
-      # install.ps1 runs into temp places with a throw-away registry key (the runner's own Start menu, uninstall
-      # entries and browser keys are left alone), and the install is removed again by the installed uninstall.ps1.
+      # What the archive holds, without installing it on the runner: the zip is unpacked into a temp folder, its app
+      # installs it into temp places with a throw-away registry key (the runner's own Start menu, uninstall entries and
+      # browser keys are left alone), and the install is removed again by its entry of Settings > Apps.
       - name: Check the archive
         env:
           FILE: ${{ steps.pack.outputs.file }}

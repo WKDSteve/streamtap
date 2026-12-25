@@ -19,7 +19,7 @@ use appkit_uninstall::{Product, Step};
 use crate::app_data::{Folders, Given};
 use crate::registration::Browser;
 
-/// streamtap as `scripts/install.ps1` lays it out (and the programs of the layout before `bin\`).
+/// streamtap as `install.rs` lays it out (and the programs of the layout before `bin\`).
 pub(crate) const PRODUCT: Product = Product {
     name: "streamtap",
     program: "streamtap-app.exe",
@@ -37,7 +37,6 @@ pub(crate) const PRODUCT: Product = Product {
         "streamtap-app.exe",
         "streamtap-sink.exe",
         "streamtap-host.exe",
-        "uninstall.ps1",
         "LICENSE",
         "README.md",
         "VERSION",
@@ -189,8 +188,16 @@ fn forget_browsers(step: &mut Step<'_>) -> Result<(), String> {
 
 /// Removes the key of each browser whose manifest names a host inside this install, with the
 /// manifest; the registration of another copy (a checkout) stays, and is named. One whose manifest
-/// goes with `data` goes too, whatever host it names: it would lead nowhere.
+/// goes with `data` goes too, whatever host it names: it would lead nowhere. The `uninstall.ps1` of
+/// an earlier release goes here as well: whether it is one is a question the kit does not ask.
 fn forget(step: &mut Step<'_>, data: Option<&Folders>) -> Result<(), String> {
+    let script = crate::old_script::remove(step.install());
+    for file in script.removed {
+        step.removed(file);
+    }
+    for line in script.kept {
+        step.kept(line);
+    }
     for browser in Browser::ALL {
         let key = browser.key_below_software();
         let Some(manifest) = step.registry_text(&key, "") else {

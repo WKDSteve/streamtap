@@ -569,106 +569,103 @@ Windows 11); building it needs nothing extra.
 
 Two ways to the same install, one installer. `scripts/build-install.ps1` (repo root) builds
 with `scripts/build.ps1`, stages the build in the shape of the release zip
-(`scripts/package-release.ps1 -NoZip`) and runs `scripts/install.ps1` on it; the release zip
-(see "Release" below) carries that same `install.ps1`, run from the unpacked folder.
-`scripts/uninstall.ps1` takes it away. Run them in a normal, not elevated PowerShell, never from
+(`scripts/package-release.ps1 -NoZip`) and starts `bin\streamtap-app.exe install` in it; the release zip
+(see "Release" below) is installed by the same command, run from the unpacked folder.
+`scripts/uninstall.ps1` runs the installed program's `--uninstall`. Run them in a normal, not elevated PowerShell, never from
 inside an MSIX-packaged app (a Claude session, a terminal it started): the package's container
 redirects `%APPDATA%`, `%LOCALAPPDATA%` and `HKCU`, and everything would land only there. They
-refuse when `CLAUDECODE` is set and when the session is elevated (`-AllowElevated` for a build
-machine); `-BuildOnly` builds anywhere.
+refuse when `CLAUDECODE` is set and when the session is elevated (`-AllowElevated`, of the program
+`--allow-elevated`, for a build machine); `-BuildOnly` builds anywhere.
 
-The program can also install itself, without a script: `bin\streamtap-app.exe install` from the
+The program installs itself: `bin\streamtap-app.exe install` from the
 unpacked release (`src/install.rs`, appkit's `appkit-install`) puts the same files, the Start menu
 shortcut, with `--desktop-shortcut` a desktop one, and the *Settings > Apps* entry in place, all or
 nothing. It takes `--payload`, `--install-dir`, `--start-menu-dir`, `--desktop-dir` and
-`--registry-root`, and the `STREAMTAP_*` variables named below. Like `install.ps1` it refuses in a
+`--registry-root`, and the `STREAMTAP_*` variables named below. It refuses in a
 Claude session, in an elevated one (`--allow-elevated` for a build machine) and while a program runs
 from the install folder, and it says when ffmpeg is missing or a browser still starts the host of
-another copy. `bin\streamtap-app.exe uninstall` is the same as `--uninstall`. The zip still carries
-`install.ps1`, so that stays the installer the pages name.
+another copy. `bin\streamtap-app.exe uninstall` is the same as `--uninstall`. A release build is a window
+program: PowerShell waits for it only through a pipe (`| Out-Host`).
 
-| What | Where | `uninstall.ps1` |
+**`uninstall --remove-data`** (`src/app_data.rs`) also takes the files the app makes, by name, and says first
+which. It ends before anything goes while the app or its sink answers on its port (also one of a checkout: every
+copy uses the same folders), and when one of the folders is a link, which it does not follow. The data goes before the
+programs, so a step that fails leaves the app there to run it again. The *Settings > Apps* entry never has the switch.
+
+| What | Where | `uninstall` |
 |---|---|---|
 | `streamtap-app.exe`, `streamtap-sink.exe`, `streamtap-host.exe` | `%LOCALAPPDATA%\streamtap\bin` | removed (also from the root, where the earlier layout had them); `bin` only when empty |
 | the extension, unpacked (`manifest.json`, `popup\`, `src\`, `icons\`; no tests, no README) | `%LOCALAPPDATA%\streamtap\extension` | removed with everything in it |
-| a copy of `uninstall.ps1`, `LICENSE`, `README.md`, `VERSION` | `%LOCALAPPDATA%\streamtap` | removed; the folder only when nothing else is in it |
+| `LICENSE`, `README.md`, `VERSION` | `%LOCALAPPDATA%\streamtap` | removed; the folder only when nothing else is in it |
+| `uninstall.ps1` of an earlier release | `%LOCALAPPDATA%\streamtap` | removed (by the next install too) when its text is one a release had (`src/old_script.rs`); else kept and named |
 | Start menu entry `streamtap.lnk` | the user's Start menu programs folder | removed when it starts the installed app |
-| *Settings > Apps* entry (runs the installed app as `streamtap-app.exe --uninstall`: it removes the install it lies in, in its own process and with a question in a window; no PowerShell, no console window; `uninstall.ps1` is the way for the terminal and for `-RemoveData`) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\streamtap` | removed last, when its `InstallLocation` is this folder |
-| browser registrations (`NativeMessagingHosts`) | written by the app, not by the script | removed when the manifest names a host in the install folder; another copy's stays |
-| settings, token, pairings, host manifests | `%APPDATA%\io.github.wkdsteve.streamtap` | kept; `-RemoveData` removes `config.json`, `pairings.json`, `bridge.json`, `api.json`, `api-secret.json`, `devices.json` and `native-messaging\*.json` |
-| WebView cache | `%LOCALAPPDATA%\io.github.wkdsteve.streamtap\EBWebView` | kept; `-RemoveData` removes it |
+| *Settings > Apps* entry (runs the installed app as `streamtap-app.exe --uninstall`: it removes the install it lies in, in its own process and with a question in a window; no PowerShell, no console window) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\streamtap` | removed last, when its `InstallLocation` is this folder |
+| browser registrations (`NativeMessagingHosts`) | written by the app, not by the install | removed when the manifest names a host in the install folder; another copy's stays, except with `--remove-data` when its manifest lies in the settings folder |
+| settings, token, pairings, host manifests | `%APPDATA%\io.github.wkdsteve.streamtap` | kept; `--remove-data` removes `config.json`, `pairings.json`, `bridge.json`, `api.json`, `api-secret.json`, `devices.json` and `native-messaging\*.json` |
+| WebView cache | `%LOCALAPPDATA%\io.github.wkdsteve.streamtap\EBWebView` | kept; `--remove-data` removes it |
 | captures (default `captures\` in the settings folder) | wherever you set them | never touched |
 
 The programs live in `bin\` (the layout the hub of the desktop apps looks for); the app finds the sink
 and the host next to itself. An install of the earlier layout (programs directly in the install
 folder) is moved to `bin\` by the next install, which names a browser that still starts the old host.
-`install.ps1` refuses a folder that is not the shape of a release (a foreign file at its top or in
+The install refuses a folder that is not the shape of a release (a foreign file at its top or in
 `bin\`, a missing program, a `VERSION` that is no version) before it writes anything.
 
-Both scripts refuse while `streamtap-app`, `-sink` or `-host` runs from the install
-folder and name the PIDs (`build.ps1` does the same for the checkout); the files are
+Install and uninstall refuse while `streamtap-app`, `-sink` or `-host` runs from the install
+folder and name the program (`build.ps1` does the same for the checkout); the files are
 first all copied to `.new`, then each old one is renamed to `.old` and its `.new` takes
 its place. A copy or a rename that fails puts back what was swapped, so the install is
 never a mix of an old and a new program; a file the new release no longer has in `extension\`
-is removed after a successful swap; `uninstall.ps1` also removes `.new` and `.old`
+is removed after a successful swap; the uninstall also removes `.new` and `.old`
 files left behind. There is one *Settings > Apps* entry: an install into another folder
-takes it over and names the install that lost it (its files stay). A second
-`uninstall.ps1` says there is nothing to do; a file it cannot remove is an error, and the
+takes it over and names the install that lost it (its files stay). A file the uninstall cannot remove
+is an error, and the
 *Settings > Apps* entry then stays for the next run. An empty install folder that cannot
 go (a terminal whose current folder it is) stays with a note, the entry goes anyway.
-`-RemoveData` while a streamtap app of another copy (the checkout's) runs: that app uses
-the same settings folder and keeps its WebView cache open, so close every copy first.
 
 **Extension.** Chrome loads it unpacked only (no store): `chrome://extensions`, *Developer mode*,
-*Load unpacked*, `%LOCALAPPDATA%\streamtap\extension` (`install.ps1` ends by naming that folder).
+*Load unpacked*, `%LOCALAPPDATA%\streamtap\extension` (the install ends by naming that folder).
 The extension id stays the same (the manifest carries the public key), so the host's
 `allowed_origins` fits. After an update press *Reload* on its card.
 
 **ffmpeg** is a prerequisite and not part of the install (`scoop install ffmpeg` or ffmpeg on the
-`PATH`); `install.ps1` says when it finds none, and the app shows "ffmpeg not found".
+`PATH`); the install says when it finds none, and the app shows "ffmpeg not found".
 
 **Browsers after an install.** The app owns the registration (manifest, key,
-rollback; see "Connect browser"), so the script does not write it. A browser
+rollback; see "Connect browser"), so the install does not write it. A browser
 registered from the checkout keeps starting `desktop\target\release\streamtap-host.exe`;
-`install.ps1` lists such browsers. Open the installed app from the Start menu,
+the install lists such browsers. Open the installed app from the Start menu,
 *Connect browser*: it shows them as "registered for another location" (a manifest
 that names another copy's host counts as stale), and *Register again* points them at
 the installed host. (A non-interactive re-register flag in the app was not added: the
 browser keeps working with the checkout's host until you press the button, and the
 registration code stays in one place.)
 
-A wrong `-InstallDir` costs nothing: `install.ps1` refuses a folder that holds files and no streamtap
-install (no streamtap program, no `VERSION` with `uninstall.ps1`), and `uninstall.ps1` leaves such a
-folder alone ("not an install of this program") instead of removing its `extension\`, `README.md`
-or `LICENSE`.
+A wrong `--install-dir` costs nothing: the install refuses a folder that holds files and no streamtap
+install (no streamtap program, no `VERSION` with the `uninstall.ps1` of an earlier release). The uninstall
+always takes the folder the program lies in, and refuses one without a `VERSION`.
 
-Places for tests: `-InstallDir`, `-StartMenuDir`, `-RegistryRoot` (the key that stands
+Places for tests: `--install-dir`, `--start-menu-dir`, `--desktop-dir`, `--registry-root` (the key that stands
 for `HKCU\Software`, below which the uninstall entry is written and the browser keys are
-read), and for `uninstall.ps1` also `-DataDir`, `-LocalDataDir`; each defaults to
-`STREAMTAP_INSTALL_DIR`, `STREAMTAP_START_MENU_DIR`, `STREAMTAP_REGISTRY_ROOT`,
+read), and with `--remove-data` also `--data-dir`, `--local-data-dir`; each defaults to
+`STREAMTAP_INSTALL_DIR`, `STREAMTAP_START_MENU_DIR`, `STREAMTAP_DESKTOP_DIR`, `STREAMTAP_REGISTRY_ROOT`,
 `STREAMTAP_DATA_DIR`, `STREAMTAP_LOCAL_DATA_DIR` before the real place.
 The app itself takes `STREAMTAP_APP_DIR` (as the host does): its settings, bridge and pairings go there and its data
 (the default captures folder) to its `data` folder, instead of `%APPDATA%` and `%LOCALAPPDATA%`; the test sheet
 `TESTS/sheets/open-folder.sheet.lua` runs the app that way against a folder of its own.
 `build-install.ps1 -BuildDir <dir>` installs prebuilt exes without building;
-`install.ps1 -PayloadDir <dir>` installs a staged or unpacked release folder.
-`scripts/test-install.ps1` (CI, job `hygiene`) installs stand-ins (copies of `cmd.exe`)
-into a temp folder with a throw-away registry root `HKCU:\Software\streamtap-test-install-<id>`
-and checks files, shortcut, entry, the browser report, the refusals (Claude session, a
-running sink, a locked file, a drive root, a registry root outside `HKCU`, a folder that is no
-release), a copy and a rename that fail (all old again), the entry taken over by another
-folder, the move from the earlier layout, uninstalling with the entry's command line as
-Windows runs it (Windows PowerShell 5.1, places with a space and a non-ASCII letter, the
-pause on an error), from inside the install folder, a second uninstall, and that
-`-RemoveData` keeps captures and foreign files.
+`streamtap-app.exe install --payload <dir>` installs a staged or unpacked release folder. The tests of the
+crate install stand-ins into temp folders and write no registry; the whole way with the real app, a temp
+folder and a throw-away registry root is `scripts/test-release.ps1 -AppExe` (CI, job `rust`).
 
 ### Release
 
-A release is a **zip with install scripts, not a setup.exe** (an unsigned setup is stopped by
-SmartScreen like the programs, and the scripts already do the per-user install).
+A release is a **zip whose program installs itself, not a setup.exe** (an unsigned setup is stopped by
+SmartScreen like the programs, and the program already does the per-user install). No script is in it: one would need
+the execution policy turned off, which an endpoint protection reads as an attack.
 `scripts/package-release.ps1` packs `streamtap-<version>-x86_64-pc-windows-msvc.zip` from built
 programs (`-BuildDir`, default `desktop\target\release`; it builds nothing unless `-Build`): `bin\` with
-the three programs, `extension\`, `install.ps1`, `uninstall.ps1`, `LICENSE`, `README.md` (how to
+the three programs, `extension\`, `LICENSE`, `README.md` (how to
 install) and `VERSION`. The zip is reproducible (sorted entries, fixed timestamp): the same programs
 give the same bytes when the same PowerShell/.NET packs them (the compressed bytes depend on the
 runtime's deflate, so Windows PowerShell 5.1 and PowerShell 7 give different zips with the same
@@ -686,16 +683,17 @@ after a green `ci` on `main` the pre-release `latest` gets the zip of that commi
 `main` only) and `SHA256SUMS`, replaced each time. A newer build cancels an older one, but a running
 publish is never cancelled (it would leave `latest` without a file); a publish that waited behind a newer one
 publishes nothing when `main` has moved on. Both run on the self-hosted Windows runner
-(the author's choice). The kit's own stamped `install.ps1` is not used (it needs a program
-with an `install` command or a setup); `install.ps1` is in the zip. streamtap has no appkit crate,
+(the author's choice). The kit's own stamped `install.ps1` is not used (it is for a single program
+or a setup). streamtap has no appkit crate,
 so `tools/check-workflows.py` (CI, job `hygiene`; `--online` asks GitHub whether each action's tag
 still names the pinned commit) takes the place of `check-appkit-pin.py`: every action is pinned by
 a full commit with its tag in a comment (NREL-03), all of the kit's actions by the same one, every
 job on `[self-hosted, windows]`, no pull request trigger, and a release stays a draft (NREL-07).
-`scripts/test-release.ps1` (CI, job `hygiene`) packs stand-in programs and checks the zip's contents
+`scripts/test-release.ps1` (CI, job `scripts`) packs stand-in programs and checks the zip's contents
 (no tests, no keys, no README of the extension), checksums, reproducibility, the refusals (wrong
 version, rolling without a commit, a key file or a file of an unexpected type in the extension, a
-manifest naming a missing file), then installs the unpacked zip into temp places and uninstalls.
+manifest naming a missing file); with `-AppExe` or `-BuildDir` the unpacked zip then installs itself into temp
+places, over an older install, and is removed again, with and without the data.
 
 What it does:
 
@@ -841,7 +839,7 @@ app.
   no `https://`, no port (`pc.example.ts.net`; with Headscale `pc.<base_domain>`). A pasted address is cut down to
   it; anything else is refused. Like port and folder it can only change while the sink is stopped. With a name
   the app starts the sink with `--tailnet <name> --devices <settings folder>\devices.json`, so the list of paired
-  phones lies with the app's settings and not among the captures (`-RemoveData` of the uninstaller removes it).
+  phones lies with the app's settings and not among the captures (`uninstall --remove-data` removes it).
   Without a name nothing changes: no phone gets in. A phone is paired for the name it was paired under: after
   a change of the name the phones pair again.
 - **Tailscale Serve is yours to start.** The panel shows the command for the port in use

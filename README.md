@@ -74,22 +74,18 @@ Other programs on the same computer can find, start, stop and follow captures th
 ## Download and install (Windows, from a release)
 
 For private machines. **Not for a managed work machine** (no unsigned program is built, installed or
-started there; the app is never run on it). The release is a **zip with install scripts, not a
-setup.exe**, and nothing in it is code-signed.
+started there; the app is never run on it). The release is a **zip whose program installs
+itself, not a setup.exe**, and nothing in it is code-signed.
 
-1. Get the zip from the repository's *Releases* (or
-   `gh release download <tag>`): `streamtap-<version>-x86_64-pc-windows-msvc.zip` for a release, or
+1. Download the zip and `SHA256SUMS` in your browser from the repository's *Releases*: `streamtap-<version>-x86_64-pc-windows-msvc.zip` for a release, or
    `streamtap-windows-x86_64.zip` from the pre-release **latest** (the rolling build of the newest
-   green commit of `main`). In the folder you downloaded it to, **before you unpack it**, check it against
-   `SHA256SUMS` of the same release and unblock it:
-   `(Get-FileHash .\streamtap-*.zip -Algorithm SHA256).Hash.ToLower()` must equal the hash listed there;
-   `Unblock-File .\streamtap-*.zip` removes the Mark-of-the-Web, which otherwise ends up on the
-   installed programs too (the installer copies it along).
+   green commit of `main`). Check the zip in the folder you downloaded it to:
+   `(Get-FileHash .\streamtap-*.zip -Algorithm SHA256).Hash.ToLower()` must equal the hash listed there.
 2. Install **ffmpeg** first; it is a prerequisite and not in the zip: `scoop install ffmpeg`, or put
    `ffmpeg.exe` on the `PATH`. The app looks on the `PATH` it was started with, so after installing
    ffmpeg later, restart the app; until then it shows "ffmpeg not found".
-3. Unpack the zip into a **new, empty folder**, open a normal (not elevated) PowerShell in it and run
-   `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`. It installs for you only, without
+3. Unpack the zip in Explorer into a **new, empty folder**, open a normal (not elevated) PowerShell in it and
+   run `.\bin\streamtap-app.exe install | Out-Host` (the pipe only makes PowerShell wait). It installs for you only, without
    administrator rights, to `%LOCALAPPDATA%\streamtap` (programs in `bin\`, the extension in
    `extension\`), and adds a Start menu entry and an entry in *Settings > Apps* (uninstall).
 4. **Load the extension unpacked** (Chrome has no store entry for it): `chrome://extensions`, turn on
@@ -100,21 +96,15 @@ setup.exe**, and nothing in it is code-signed.
    **Capture** a tab with a video, and **Mux** the capture and open the result in the app. No command
    line is needed from here on.
 
-**SmartScreen.** The programs and scripts are unsigned, so Windows may stop the first start of a file
-that came from the internet ("Windows protected your PC": *More info*, then *Run anyway*; hence the
-unblock in step 1). `-ExecutionPolicy Bypass` runs the scripts under a strict execution policy. The
-checksum above is how you know the zip is the release's; it is no signature.
+**SmartScreen.** The programs are unsigned, so Windows may stop the first start of a file that came from
+the internet ("Windows protected your PC": *More info*, then *Run anyway*). The checksum above is how you
+know the zip is the release's; it is no signature.
 
-**Update and uninstall.** Update: close the app, run the new zip's `install.ps1`, then press *Reload* on
-the extension's card at `chrome://extensions`. Uninstall: *Settings > Apps > streamtap*, or the
-`uninstall.ps1` the install put in `%LOCALAPPDATA%\streamtap` (your settings and captures stay;
-`-RemoveData` also removes settings, token and pairings); then remove the extension's card at
+**Update and uninstall.** Update: close the app, run `install` of the new zip the same way, then press *Reload* on
+the extension's card at `chrome://extensions`. Uninstall: *Settings > Apps > streamtap* (your settings and
+captures stay), or in a terminal `%LOCALAPPDATA%\streamtap\bin\streamtap-app.exe uninstall`, which with
+`--remove-data` also removes settings, token and pairings, never a capture; then remove the extension's card at
 `chrome://extensions`, which stays in the browser. Details: [desktop/README.md](desktop/README.md#install).
-
-**Not yet published.** The release and rolling workflows have not run yet: until the first `v*` tag and the
-first green `main` after `rolling.yml` was added, there is no release and no `latest` pre-release to download.
-The scripts are tested against stand-in programs in temp folders (`scripts/test-install.ps1`,
-`scripts/test-release.ps1`), not yet with a real release.
 
 A release is cut by pushing a `v*` tag whose version is the one in
 `desktop/crates/streamtap-app/Cargo.toml`; the workflow only makes a **draft**, which is published by hand.
@@ -130,7 +120,7 @@ and the install would exist only there (the scripts refuse inside a Claude sessi
 .\scripts\build-install.ps1              # build (scripts\build.ps1), then install for you
 .\scripts\build-install.ps1 -BuildOnly   # only build desktop\target\release\*.exe
 .\scripts\uninstall.ps1                  # remove the install, keep your data
-.\scripts\uninstall.ps1 -RemoveData      # also the app's settings, token, pairings, WebView cache
+.\scripts\uninstall.ps1 -RemoveData      # with it the app's settings, token, pairings, WebView cache
 ```
 
 Windows PowerShell 5.1 runs no script under its default execution policy (`Restricted`);
@@ -139,10 +129,9 @@ scripts\build-install.ps1` (or `pwsh` instead of `powershell`, as `:MyNative ins
 Close a streamtap app started from the checkout first: the build refuses while
 `desktop\target\release\streamtap-*.exe` runs.
 
-`build-install.ps1` stages the build like the release zip and runs the same `install.ps1`: it copies
+`build-install.ps1` stages the build like the release zip and starts the install of the program in it, which copies
 `streamtap-app.exe`, `streamtap-sink.exe` and `streamtap-host.exe` to `%LOCALAPPDATA%\streamtap\bin`,
-the extension (load it unpacked from `extension\`) and a copy of
-`uninstall.ps1` to `%LOCALAPPDATA%\streamtap`, adds a Start menu entry *streamtap* and an entry in
+the extension (load it unpacked from `extension\`) to `%LOCALAPPDATA%\streamtap`, adds a Start menu entry *streamtap* and an entry in
 *Settings > Apps* (which runs the installed app as `streamtap-app.exe --uninstall`). It refuses while one of the programs runs from the checkout
 or the install folder and names the PIDs: close the app first, it stops its sink.
 Your settings, token and pairings (`%APPDATA%\io.github.wkdsteve.streamtap`) and
@@ -151,7 +140,7 @@ with `-RemoveData` (the default captures folder lies inside the settings folder,
 so that folder then stays).
 
 After the install, open *streamtap* from the Start menu. A browser you registered
-from the checkout still starts the checkout's host (the script names it, the
+from the checkout still starts the checkout's host (the install names it, the
 *Connect browser* panel shows "registered for another location"): press
 *Register again* there once per browser. `uninstall.ps1` removes a browser's
 registration only when it points into the install folder. Details:
@@ -185,8 +174,7 @@ python tools/check-control-chars.py
 python tools/check-workflows.py --online          # pins, runners, drafts only
 actionlint                                        # syntax and expressions; winget install rhysd.actionlint
 pnpm --dir tools/page-check install --frozen-lockfile; node tools/page-check.mjs tools/page-check/node_modules   # axe, light and dark: the page of the app and the popup of the extension
-pwsh -NoProfile -File scripts/test-install.ps1   # install/uninstall in a temp folder, fake registry root
-pwsh -NoProfile -File scripts/test-release.ps1   # the release zip: contents, checksums, install from it
+pwsh -NoProfile -File scripts/test-release.ps1   # the release zip: contents, checksums; with -AppExe <a built streamtap-app.exe> also install and uninstall in temp places (not in a Claude session)
 Invoke-ScriptAnalyzer -Path scripts -Recurse -Severity Error, Warning   # PSScriptAnalyzer 1.24.0
 ```
 
@@ -229,7 +217,7 @@ source records black). Exit 0 green, 1 red, 3 ffmpeg missing.
    SourceBuffer, `ffmpeg -c copy` yields a playable MP4 (done).
 3. MVP: desktop app with a capture list, DRM flag, mux and open (started: sink control,
    live list, mux/open/delete, browser pairing with a tab list, build-install from the
-   checkout, a release zip with install scripts and a rolling build; still to do: background capture mode).
+   checkout, a release zip that installs itself and a rolling build; still to do: background capture mode).
 4. Later: more capture modes for DRM-free streams, tab capture, live ring
    buffer, Firefox.
 
