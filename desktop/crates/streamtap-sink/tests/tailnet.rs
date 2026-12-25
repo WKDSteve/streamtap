@@ -212,6 +212,37 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// The examples the extension is tested against say what the appkit in use here checks; the text a device signs in
+/// these tests is the same.
+#[test]
+fn the_examples_of_a_login_are_what_the_sink_checks() {
+    let golden: Value = serde_json::from_str(include_str!(
+        "../../../../extension/scripts/fixtures/device-login.golden.json"
+    ))
+    .unwrap();
+    let (key, public) = Device::key(7);
+    assert_eq!(golden["test_key"]["public"], public);
+    let logins = golden["logins"].as_array().unwrap();
+    assert!(logins.len() >= 2);
+    for login in logins {
+        let of = |name: &str| login[name].as_str().unwrap();
+        let message =
+            appkit_hub::devices::login_message(of("origin"), of("device"), of("challenge"));
+        assert_eq!(message, of("message"));
+        // The same key and text give the same signature here (RFC 6979), so the helper is held as well.
+        let expected: Signature = key.sign(message.as_bytes());
+        let device = Device {
+            key: key.clone(),
+            id: of("device").to_owned(),
+            hub: String::new(),
+        };
+        assert_eq!(
+            device.sign(of("origin"), of("challenge")),
+            hex(&expected.to_bytes())
+        );
+    }
+}
+
 /// A device: its key (the private half never leaves this struct) and what the sink said at pairing.
 struct Device {
     key: SigningKey,

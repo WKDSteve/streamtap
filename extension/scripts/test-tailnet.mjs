@@ -14,6 +14,8 @@
 //   offer       a pairing link counts only from a top-level https page of a plain host; the status never holds the code
 //   forget      the record is gone
 //   stored      a record of another form reads as "not paired"
+//   golden      a pairing stored by the first release logs in without a new one, and what it signs is what appkit's
+//               hub checks (fixtures/device-login.golden.json, a copy of the examples appkit tests itself against)
 // Exit 0 when every check passed.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -51,6 +53,10 @@ const makeSink = () => {
     sockets: [],
     heard: [], // every header that arrived, in order, with the socket's number
     signatureOk: null,
+    signature: "", // the last one
+    opened: "", // the database and its version
+    store: "", // the store in it
+    challenge: "", // a fixed one instead of a random one
     async receive(ws, header, payload) {
       sink.heard.push({ n: ws.n, ...header, payload: payload.toString("latin1").split("|")[0] });
       if (sink.mode === "silent") return;
@@ -62,11 +68,12 @@ const makeSink = () => {
       }
       if (header.type === "login") {
         if (sink.mode.startsWith("refuse:")) return ws.say(JSON.stringify({ type: "refused", v: 1, reason: sink.mode.slice(7) }));
-        ws.challenge = hex(webcrypto.getRandomValues(new Uint8Array(32)));
+        ws.challenge = sink.challenge || hex(webcrypto.getRandomValues(new Uint8Array(32)));
         ws.device = header.device;
         return ws.say(JSON.stringify({ type: "challenge", v: 1, hub: sink.mode === "hub" ? "cc".repeat(16) : sink.hub, challenge: ws.challenge }));
       }
       if (header.type === "auth") {
+        sink.signature = header.signature;
         const raw = Buffer.from(sink.keys.get(ws.device) || "", "hex");
         const key = await webcrypto.subtle.importKey("raw", raw, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
         const message = `appkit-device-login/1\nhttps://${HOST}\n${ws.device}\n${ws.challenge}`;
@@ -88,7 +95,8 @@ const world = ({ target = "tailnet", stored = undefined } = {}) => {
     return r;
   };
   const indexedDB = {
-    open: () => {
+    open: (name, version) => {
+      sink.opened = `${name} ${version}`;
       const open = {};
       setTimeout(() => {
         const store = {
@@ -100,7 +108,7 @@ const world = ({ target = "tailnet", stored = undefined } = {}) => {
           createObjectStore: () => store,
           close: () => {},
           transaction: () => {
-            const tx = { objectStore: () => store };
+            const tx = { objectStore: (name) => ((sink.store = name), store) };
             setTimeout(() => tx.oncomplete && tx.oncomplete(), 0);
             return tx;
           },
@@ -401,6 +409,35 @@ const state = async (w) => (await w.run("tnStatus()")).state;
     p.post(seg("I", true));
     await sleep(120);
     check((await state(w)) === "not-paired" && w.sink.sockets.length === 0, `stored: ${what} reads as not paired`);
+  }
+}
+
+// golden
+{
+  const golden = JSON.parse(src("../scripts/fixtures/device-login.golden.json"));
+  const p256 = { name: "ECDSA", namedCurve: "P-256" };
+  const sha256 = { name: "ECDSA", hash: "SHA-256" };
+  const key = await webcrypto.subtle.importKey("jwk", golden.test_key.jwk, p256, false, ["sign"]);
+  const publicKey = await webcrypto.subtle.importKey("raw", Buffer.from(golden.test_key.public, "hex"), p256, false, ["verify"]);
+  const logins = golden.logins.filter((l) => l.origin.startsWith("https://"));
+  check(logins.length > 0, "golden: there are examples of a PC in the tailnet");
+  for (const { origin, device, challenge, message, signature } of logins) {
+    const host = origin.slice("https://".length);
+    const verifies = (sig) => webcrypto.subtle.verify(sha256, publicKey, Buffer.from(sig, "hex"), Buffer.from(message));
+    // Written out here and not made by tnPair: it is what paired phones have stored.
+    const w = world({ stored: { schema: 1, key, host, device, hub: HUB } });
+    w.sink.challenge = challenge;
+    w.sink.keys.set(device, golden.test_key.public);
+    const p = w.port(7);
+    p.post(seg("I", true));
+    await until(() => w.sink.heard.some((h) => h.payload === "I"));
+    const types = w.sink.heard.map((h) => h.type).join(" ");
+    check(types === "login auth hello segment", `golden: the stored pairing logs in, without a new one (${types})`);
+    check(w.sink.heard[0]?.device === device, "golden: with the device id it has stored");
+    check(w.sink.opened === "streamtap-tailnet 1" && w.sink.store === "pairing", "golden: it is read where phones have it");
+    check(await verifies(signature), "golden: the signature of the example verifies");
+    check(w.sink.signature !== "" && (await verifies(w.sink.signature)), "golden: the extension signs the example's message");
+    p.gone();
   }
 }
 
