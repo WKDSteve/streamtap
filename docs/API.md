@@ -224,6 +224,10 @@ Authorization: Bearer <token>
 - **An answer is one section.** Times only go forward in it; a jump forward leaves a gap. When the quality changes, when
   the page plays something else (an advertisement) or when the viewer goes back, the answer ends properly (with the last,
   empty chunk). Connect again with the same address and token: the next answer begins with the new `moov`.
+- **There is no `503` between two sections.** The answer stays open, without data, until the first segment of the next
+  section is there, and only then ends: whoever connects again gets that section at once. A request in such a pause gets
+  the old section, and that answer ends in the same way. `no-media` is only for a capture of which nothing can be played
+  yet, and comes after up to 10 seconds of waiting.
 - It also ends properly when a reader falls so far behind that the window went on without it, and at the end of the
   capture, after everything was sent. A pairing taken back, a source group that the user
   locks, or media that turns out to be protected cuts it.
@@ -236,7 +240,7 @@ Authorization: Bearer <token>
 | `403` | A `Host` that is not this computer, or a request of a web page (with `Origin`). |
 | `405` | Not `GET`. |
 | `409` | `unsupported`, see above. |
-| `503` | Four are reading already, or no media has come yet (`Retry-After` says when to try again). |
+| `503` | `busy`: four are reading already. `no-media`: nothing that can be played has come yet. `Retry-After` says when to try again. |
 
 The listener is there only while there is a token, on a port of its own, on `127.0.0.1`; there is no setting that opens it
 to another computer or to the phones.
