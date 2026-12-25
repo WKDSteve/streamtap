@@ -430,6 +430,7 @@ fn launch_sink_locked(shared: &AppState, g: &mut Inner, exe: &Path) -> CmdResult
             // The paired phones are kept with the app's settings, not among the captures.
             (!g.settings.tailnet.is_empty())
                 .then_some((g.settings.tailnet.as_str(), devices_file.as_path())),
+            g.settings.live_minutes,
         ))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -653,7 +654,14 @@ fn revoke_browser(shared: &AppState, instance: &str, sink_exe: Option<PathBuf>) 
     let program = hub.program_known(instance);
     hub.revoke(instance)?;
     if program {
-        // It never had the sink's token: its connection ends, the captures and the browsers go on.
+        // It never had the sink's token: its connection and its live streams end, the captures and the browsers go on.
+        g.refresh_sink();
+        if g.sink_running() {
+            let (port, token) = (g.settings.port, g.settings.token.clone());
+            let client = instance.to_owned();
+            // Not waited for: the sink may take a while to answer, and the lock is held here.
+            std::thread::spawn(move || phones::end_streams(port, &token, &client));
+        }
         return Ok(());
     }
     let new = Settings {
@@ -1202,7 +1210,7 @@ mod tests {
     }
 
     /// One wire message of the extension: u32 LE header length, JSON header, payload.
-    fn frame(header: &serde_json::Value, payload: &[u8]) -> Vec<u8> {
+    pub(crate) fn frame(header: &serde_json::Value, payload: &[u8]) -> Vec<u8> {
         let h = serde_json::to_vec(header).unwrap();
         let mut out = u32::try_from(h.len()).unwrap().to_le_bytes().to_vec();
         out.extend(h);

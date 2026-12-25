@@ -38,6 +38,8 @@ pub(crate) struct ServeConfig {
     pub(crate) per_session: u64,
     pub(crate) total_max: u64,
     pub(crate) limits: Limits,
+    /// `--live-minutes`: how far back the live stream goes.
+    pub(crate) live: Duration,
     /// `--tailnet`: phones through Tailscale Serve; `None`: local connections only.
     pub(crate) tailnet: Option<TailnetConfig>,
 }
@@ -300,6 +302,15 @@ pub(crate) fn serve_config(args: &[String], stdin: impl Read) -> Result<ServeCon
     };
     let hello = secs("--hello-timeout-secs", DEFAULT_HELLO_TIMEOUT_SECS, 600)?;
     let idle = secs("--idle-timeout-secs", DEFAULT_IDLE_TIMEOUT_SECS, 86_400)?;
+    let live = match flag(args, "--live-minutes")?.map(str::parse::<u64>) {
+        None => DEFAULT_LIVE_MINUTES,
+        Some(Ok(n)) if (1..=60).contains(&n) => n,
+        Some(_) => {
+            return Err(SinkError::Usage(
+                "--live-minutes must be a whole number from 1 to 60".into(),
+            ))
+        }
+    };
     let max_connections = match flag(args, "--max-connections")?.map(str::parse::<usize>) {
         None => DEFAULT_MAX_CONNECTIONS,
         Some(Ok(n)) if (1..=1024).contains(&n) => n,
@@ -343,6 +354,7 @@ pub(crate) fn serve_config(args: &[String], stdin: impl Read) -> Result<ServeCon
             idle,
             max_connections,
         },
+        live: Duration::from_secs(live * 60),
         tailnet,
     })
 }
@@ -357,6 +369,7 @@ pub(crate) fn run_serve(args: &[String]) -> Result<(), SinkError> {
         per_session,
         total_max,
         limits,
+        live,
         tailnet,
     } = serve_config(args, io::stdin().lock())?;
     let budget = Arc::new(Budget {
@@ -365,6 +378,7 @@ pub(crate) fn run_serve(args: &[String]) -> Result<(), SinkError> {
         total_used: AtomicU64::new(0),
     });
     let refusals = Arc::new(Refusals::default());
+    let live = Live::new(live);
     fs::create_dir_all(&out).map_err(|e| SinkError::io("cannot create", Some(out.clone()), e))?;
     // Before the port is bound: a list of devices that cannot be read stops the start.
     let tailnet = tailnet.as_ref().map(Tailnet::open).transpose()?;
@@ -410,6 +424,7 @@ pub(crate) fn run_serve(args: &[String]) -> Result<(), SinkError> {
                 let origin = origin.clone();
                 let budget = Arc::clone(&budget);
                 let refusals = Arc::clone(&refusals);
+                let live = Arc::clone(&live);
                 let tailnet = tailnet.clone();
                 let spawned = std::thread::Builder::new().spawn(move || {
                     let _slot = slot;
@@ -422,6 +437,7 @@ pub(crate) fn run_serve(args: &[String]) -> Result<(), SinkError> {
                         &refusals,
                         limits,
                         entry,
+                        &live,
                         tailnet.as_ref(),
                     ) {
                         eprintln!("connection ended with error: {e}");
@@ -589,6 +605,7 @@ pub(crate) fn handle_connection(
     refusals: &Arc<Refusals>,
     limits: Limits,
     waiting: WaitingEntry,
+    live: &Arc<Live>,
     tailnet: Option<&Arc<Tailnet>>,
 ) -> Result<(), SinkError> {
     let mut stream = stream;
@@ -630,6 +647,7 @@ pub(crate) fn handle_connection(
     let door = Door {
         token,
         local,
+        live,
         tailnet,
     };
     run_session(ws, peer, &door, out, budget, refusals, waiting)
@@ -640,10 +658,11 @@ pub(crate) struct Door<'a> {
     pub(crate) token: &'a Secret,
     /// From this machine: `hello` needs the token, and the command line may ask. Otherwise a logged-in device.
     pub(crate) local: bool,
+    pub(crate) live: &'a Arc<Live>,
     pub(crate) tailnet: Option<&'a Arc<Tailnet>>,
 }
 
-/// A first message that is not `hello`. The sink's own command line (`devices`) is answered: from this machine
+/// A first message that is not `hello`. The sink's own command line (`devices`) and the desktop app are answered: from this machine
 /// only, with the token. Everything else ends the connection (a device pairs and logs in before the read loop).
 fn before_hello(
     ws: &mut tungstenite::WebSocket<Timed>,
@@ -652,9 +671,21 @@ fn before_hello(
     header: Header,
 ) {
     match header {
-        Header::Control { token, op, device } if door.local => {
+        Header::Control {
+            token,
+            op,
+            device,
+            client,
+        } if door.local => {
             if door.token.matches(token.as_bytes()) {
-                tell(ws, &control(door.tailnet, &op, &device));
+                let answer = match op.as_str() {
+                    "stream" => stream::control(door.live, &device, &client),
+                    "stream-end" => {
+                        serde_json::json!({ "ok": true, "ended": door.live.revoke(&client) })
+                    }
+                    _ => control(door.tailnet, &op, &device),
+                };
+                tell(ws, &answer);
             } else {
                 eprintln!("{peer}: wrong token, closing");
             }
@@ -726,7 +757,7 @@ pub(crate) fn run_session(
                     break;
                 }
                 // A spent process budget creates no further directories.
-                let Some(s) = Session::open(out, &id, &url, &title, budget, refusals)
+                let Some(mut s) = Session::open(out, &id, &url, &title, budget, refusals)
                     .map_err(|e| SinkError::io("open session", None, e))?
                 else {
                     eprintln!("{peer}: --max-total-gib reached, closing");
@@ -737,6 +768,7 @@ pub(crate) fn run_session(
                     s.dir.display(),
                     printable(&url, 300)
                 );
+                s.live = Some(door.live.enter(&s.dir));
                 session = Some(s);
                 // In: the deadline is spent, silence is judged by the idle timeout now, and
                 // no later connection can push this one out.

@@ -20,6 +20,7 @@ fn seg(sb: u32, start: i64, end: i64) -> Segment {
         sync: true,
         offset: 0,
         len: 1,
+        tso: None,
     }
 }
 
@@ -242,9 +243,32 @@ fn a_segment_without_a_length_is_followed_without_a_gap() {
         ..seg(PICTURE, start, start)
     };
     order.push(open(0), 0);
-    order.push(open(30), 0);
-    order.push(open(20), 0);
-    assert_eq!(said(&mut order, 0), ["S[1.0]", "1:0-?", "1:30-?"]);
+    order.push(open(30), 1);
+    order.push(open(20), 1);
+    assert_eq!(said(&mut order, WAIT_MS), ["S[1.0]", "1:0-?", "1:30-?"]);
+}
+
+/// The sink writes the init of a track with its first media, so the other track is not known when the first begins.
+#[test]
+fn a_track_that_is_alone_at_the_beginning_waits_for_a_second_one() {
+    let mut order = Order::default();
+    order.init(PICTURE, Some(1), 0);
+    order.push(seg(PICTURE, 0, 4), 0);
+    assert_eq!(said(&mut order, WAIT_MS - 1), NOTHING);
+    order.init(SOUND, Some(1), 0);
+    order.push(seg(SOUND, 0, 4), WAIT_MS - 1);
+    let both = ["S[1.0 2.0]", "1:0-4", "2:0-4"];
+    assert_eq!(said(&mut order, WAIT_MS - 1), both, "one section with both");
+
+    let mut order = Order::default();
+    order.push(seg(PICTURE, 0, 4), 0);
+    assert_eq!(said(&mut order, WAIT_MS), ["S[1.0]", "1:0-4"]);
+    order.push(seg(PICTURE, 4, 8), WAIT_MS);
+    assert_eq!(
+        said(&mut order, WAIT_MS),
+        ["1:4-8"],
+        "only at the beginning"
+    );
 }
 
 #[test]

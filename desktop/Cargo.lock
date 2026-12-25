@@ -3316,6 +3316,7 @@ version = "0.1.0"
 dependencies = [
  "appkit-core",
  "appkit-hub",
+ "getrandom 0.4.3",
  "p256",
  "qrcode",
  "serde",

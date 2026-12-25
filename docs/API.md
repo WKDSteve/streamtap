@@ -40,7 +40,7 @@ none, the key of `api.json`.
 out while there is none. The app answers:
 
 ```json
-{"t":"hello","versions":[1],"version":1,"app":"0.1.0","capabilities":["sessions","control","events","captures"],"nonce":"2222222222222222222222222222222222222222222222222222222222222222","proof":"<64 hex digits>"}
+{"t":"hello","versions":[1],"version":1,"app":"0.1.0","capabilities":["sessions","control","events","captures","live"],"nonce":"2222222222222222222222222222222222222222222222222222222222222222","proof":"<64 hex digits>"}
 ```
 
 A proof is the HMAC-SHA256, in lower-case hex, with the secret (its text as it stands, not decoded) as the key over
@@ -111,6 +111,8 @@ Every request has an `id`, a whole number of the program's choice, which the ans
 | `not-found` | No such session or capture (any more). |
 | `drm` | The session is DRM-protected. It is never captured, whatever is set. |
 | `locked` | The user locked the source group of the session. |
+| `not-live` | The capture is over, so it has no live stream (any more). |
+| `unsupported` | The live stream cannot carry this capture (see *Live stream*). |
 | `sink-stopped` | The sink does not run; the user starts it in the app. |
 | `failed` | It could not be done; `message` says why. |
 
@@ -164,6 +166,68 @@ events. A page that was open before may have to be loaded again until its media 
 - `complete`: `false` when the index is so long that only its beginning was read.
 - `result`: the finished file, or `null` until the capture was muxed (which the user does in the app).
 
+### Live stream
+
+A running capture can be watched while it is written: picture and sound as one stream, in order. The app hands out an
+address and a token, the media comes over HTTP.
+
+```json
+{"t":"stream","id":9,"capture":"1766450000_a1b2c3d4"}
+{"t":"result","id":9,"result":{"url":"http://127.0.0.1:52400/live/1766450000_a1b2c3d4","token":"<64 hex digits>"}}
+```
+
+Errors are `not-found`, `not-live`, `drm`, `locked`, `sink-stopped`, `unsupported` and `failed`. Protected captures
+never have a stream. WebM (VP9, Opus in WebM) and players that use the sequence mode are `unsupported` for now; that can
+also show later, when the first media has come.
+
+The token opens this one capture. It ends when nobody read with it for a minute, with the capture, and with the pairing.
+It belongs in the `Authorization` header only: never in the address, on a command line or in a log.
+
+```text
+GET /live/1766450000_a1b2c3d4?back=30 HTTP/1.1
+Host: 127.0.0.1:52400
+Authorization: Bearer <token>
+```
+
+- `back` is how many seconds behind the newest media to begin, a whole number. Without it the stream begins at the newest
+  segment a decoder can start with. It goes back at most as far as the window (10 minutes; `live_minutes` in the app's
+  `config.json`, 1 to 60) and the current section reach.
+- The answer is `200` with `Content-Type: video/mp4`, in chunks (`Transfer-Encoding: chunked`): one fragmented MP4, first
+  `ftyp` and `moov` with all tracks, then `moof` and `mdat` for as long as the capture runs. The times are those of the
+  video in the page, so the first one is not zero. There are no ranges.
+- **An answer is one section.** Times only go forward in it; a jump forward leaves a gap. When the quality changes, when
+  the page plays something else (an advertisement) or when the viewer goes back, the answer ends properly (with the last,
+  empty chunk). Connect again with the same address and token: the next answer begins with the new `moov`.
+- It also ends properly when a reader falls so far behind that the window went on without it, and at the end of the
+  capture, after everything was sent. A pairing taken back, or media that turns out to be protected, cuts it.
+- Reading slowly or not at all never holds up the capture.
+
+| Status | Meaning |
+|---|---|
+| `400` | Not a request this page describes. |
+| `401` | No token, a wrong one, one that is over, or one of another capture. |
+| `403` | A `Host` that is not this computer, or a request of a web page (with `Origin`). |
+| `405` | Not `GET`. |
+| `409` | `unsupported`, see above. |
+| `503` | Four are reading already, or no media has come yet (`Retry-After` says when to try again). |
+
+The listener is there only while there is a token, on a port of its own, on `127.0.0.1`; there is no setting that opens it
+to another computer or to the phones.
+
+Players take the header from a file or a pipe, so that the token is not in the list of processes. For mpv, a file only you
+can read, removed when mpv has started:
+
+```text
+http-header-fields="Authorization: Bearer <token>"
+```
+
+```sh
+mpv --include=<that file> --loop-playlist=inf --ytdl=no "http://127.0.0.1:52400/live/1766450000_a1b2c3d4"
+```
+
+`--loop-playlist=inf` connects again when a section ends; mpv stops by itself when the capture is over. It then shows the
+picture little more than one segment of the page behind the newest media.
+
 ### Events
 
 ```json
@@ -193,7 +257,8 @@ At most 32 `quality` and 32 `gap` events per track come at a time; the answer to
 
 ## What the API does not do
 
-- It does not hand out media. The files of a capture lie in its `folder`; their form is not part of this page.
+- It hands out media only as the live stream of a running capture. The files of a capture lie in its `folder`; their
+  form is not part of this page.
 - It cannot change settings, the source policy or the pairing of a browser, start the sink, mux or delete.
 - It cannot capture DRM-protected media, and there is no request that asks for it.
 
@@ -201,7 +266,8 @@ At most 32 `quality` and 32 `gap` events per track come at a time; the answer to
 
 A program running as the same user can read the files of the app, so the pairing is no wall against malware. It keeps
 out other users of the computer and web pages, and it leaves the user the choice which program may start a capture.
-A paired program sees the titles and hosts of the tabs that hold a video, and the titles of all captures.
+A paired program sees the titles and hosts of the tabs that hold a video, the titles of all captures, and the picture and
+sound of those that run.
 
 ## Checking an implementation
 

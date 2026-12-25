@@ -45,6 +45,7 @@ target/release/streamtap-sink serve (--token-stdin | --token <secret>)
     [--allow-origin chrome-extension://oggpddakdbffbjhkjmcakidgmhpgakia]
     [--max-session-gib 16] [--max-total-gib 64]
     [--hello-timeout-secs 10] [--idle-timeout-secs 3600] [--max-connections 16]
+    [--live-minutes 10]
     [--tailnet <pc.example.ts.net> [--devices <devices.json>] [--tailnet-session-hours 12]]
 target/release/streamtap-sink devices [pair | revoke <id>] (--token-stdin | --token <secret>) [--port 17650] [--json]
 ```
@@ -117,6 +118,14 @@ target/release/streamtap-sink devices [pair | revoke <id>] (--token-stdin | --to
   hook's records); more than 100 close the connection. Before `hello` any bad
   message closes it. Every way a connection ends prints the per-SourceBuffer
   summary. Page strings (URL, MIME) are printed as printable ASCII only.
+- **Live stream:** whoever holds the token can ask for the stream of a running capture (a `control` message, which the
+  app sends for a paired program; [`docs/API.md`](../docs/API.md), *Live stream*). A second listener then opens on
+  `127.0.0.1` with a port of its own and closes with the last token; no flag binds it to anything else, and phones do
+  not reach it. It has tokens of its own (one capture each, ended by a minute without a reader, the end of the capture
+  or the pairing), takes only `GET` with an `Authorization` header, a `Host` of this computer and no `Origin`, and
+  serves at most 4 readers. The stream is made from the files of the capture (`stream.rs`, `follow.rs`; the order and
+  the common init in `streamtap-core`), so a slow reader never holds up the capture, and going back `--live-minutes`
+  (1 to 60) takes no disk space. What is not written is not in it: protected media never is.
 - **DRM:** a segment that carries protection is not written, nor anything
   after it on that SourceBuffer until a complete, clear init segment arrives.
   Init bytes (an init and its continuation chunks) are scanned for `encv`/
@@ -440,7 +449,7 @@ Headers:
 | `pair` | `v` (1), `code`, `name`, `key` (the public key, SEC1 uncompressed, hex) | none; a phone over the tailnet, in place of `hello` |
 | `login` | `v` (1), `device` | none; a paired phone, first message |
 | `auth` | `signature` (ECDSA P-256 over SHA-256, r and s, hex) of `appkit-device-login/1\nhttps://<name>\n<device>\n<challenge>` | none; then `hello` without a token |
-| `control` | `token`, `op` (`pair`, `devices`, `revoke`), `device` | none; the sink's own command line, loopback only |
+| `control` | `token`, `op` (`pair`, `devices`, `revoke`, `stream`, `stream-end`), `device` (for `stream` the capture), `client` (the paired program, for `stream` and `stream-end`) | none; the sink's own command line and the desktop app, loopback only |
 
 What the sink says (to a phone and to its command line only) are WebSocket **text** messages, JSON:
 `paired` (`device`, `hub`), `challenge` (`hub`, `challenge`), `ok`, `refused` (`reason`), each with `v`.

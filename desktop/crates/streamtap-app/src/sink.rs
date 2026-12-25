@@ -113,11 +113,12 @@ fn find_in_path(path: &OsStr, file: &str) -> Option<PathBuf> {
 /// process of the user can read a command line, so the sink reads the token
 /// from its stdin instead (`--token-stdin`, see [`hand_over_token`]).
 /// `tailnet` is this PC's name in the tailnet and the file of the paired phones: the sink then also takes phones
-/// that come through Tailscale Serve (it still binds loopback only).
+/// that come through Tailscale Serve (it still binds loopback only). `live_minutes` is how far back its live stream goes.
 pub(crate) fn serve_args(
     port: u16,
     out: &Path,
     tailnet: Option<(&str, &Path)>,
+    live_minutes: u64,
 ) -> Vec<std::ffi::OsString> {
     let mut args: Vec<std::ffi::OsString> = vec![
         "serve".into(),
@@ -126,6 +127,8 @@ pub(crate) fn serve_args(
         port.to_string().into(),
         "--out".into(),
         out.as_os_str().to_owned(),
+        "--live-minutes".into(),
+        live_minutes.to_string().into(),
     ];
     if let Some((name, devices)) = tailnet {
         args.extend([
@@ -628,9 +631,10 @@ pub(crate) mod tests {
             17650,
             Path::new("/c"),
             Some(("pc.example.ts.net", Path::new("/cfg/devices.json"))),
+            10,
         );
         assert_eq!(
-            with[6..],
+            with[8..],
             [
                 "--tailnet",
                 "pc.example.ts.net",
@@ -638,11 +642,20 @@ pub(crate) mod tests {
                 "/cfg/devices.json"
             ]
         );
-        let a = serve_args(17650, Path::new("/c"), None);
+        let a = serve_args(17650, Path::new("/c"), None, 30);
         let s: Vec<String> = a.iter().map(|x| x.to_string_lossy().into_owned()).collect();
         assert_eq!(
             s,
-            ["serve", "--token-stdin", "--port", "17650", "--out", "/c"]
+            [
+                "serve",
+                "--token-stdin",
+                "--port",
+                "17650",
+                "--out",
+                "/c",
+                "--live-minutes",
+                "30"
+            ]
         );
         assert!(!s.iter().any(|x| x == "--token"));
         let token = Token::from("0123456789abcdef0123");

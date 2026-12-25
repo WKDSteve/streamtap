@@ -120,6 +120,42 @@ pub(crate) fn ask(port: u16, token: &Token, op: &Op) -> Result<serde_json::Value
     Ok(answer)
 }
 
+/// Asks the sink for the live stream of `capture`, for the paired program `client`: the port and the token of it. An
+/// error is the sink's word for it (`not-live`, `unsupported`, …; empty when there was no answer) and a sentence.
+pub(crate) fn open_stream(
+    port: u16,
+    token: &Token,
+    capture: &str,
+    client: &str,
+) -> Result<(u16, String), (String, String)> {
+    let request = serde_json::json!({
+        "type": "control", "token": token.expose(), "op": "stream", "device": capture, "client": client,
+    });
+    let answer = exchange(port, &request).map_err(|e| (String::new(), e))?;
+    if answer["ok"] != true {
+        let word = |key: &str| answer[key].as_str().unwrap_or_default().chars();
+        return Err((
+            word("code").take(40).collect(),
+            word("error").take(300).collect(),
+        ));
+    }
+    let at = answer["port"].as_u64().and_then(|p| u16::try_from(p).ok());
+    let stream = answer["token"]
+        .as_str()
+        .filter(|t| t.len() == 64 && t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
+    at.zip(stream)
+        .map(|(at, stream)| (at, stream.to_owned()))
+        .ok_or_else(|| (String::new(), "the sink's answer names no stream".into()))
+}
+
+/// Takes back every live stream of the program `client`. A sink that does not answer has none any more.
+pub(crate) fn end_streams(port: u16, token: &Token, client: &str) {
+    let request = serde_json::json!({
+        "type": "control", "token": token.expose(), "op": "stream-end", "client": client,
+    });
+    let _ = exchange(port, &request);
+}
+
 /// One `control` message to the sink and its answer. Every step is bounded by what is left of [`ASK_TIMEOUT`].
 fn exchange(port: u16, request: &serde_json::Value) -> Result<serde_json::Value, String> {
     use tungstenite::client::IntoClientRequest;

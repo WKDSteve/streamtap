@@ -26,16 +26,18 @@ use std::io::{self, BufRead, Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod error;
+mod follow;
 mod join;
 mod mux;
 mod proc;
 mod replay;
 mod serve;
 mod session;
+mod stream;
 mod tailnet;
 #[cfg(test)]
 mod tests;
@@ -47,6 +49,7 @@ use proc::{Spec, Tool, Tools};
 use replay::*;
 use serve::*;
 use session::*;
+use stream::{Live, Running};
 use streamtap_core::{
     dedupe::*,
     fmp4::*,
@@ -92,6 +95,9 @@ const _: () = assert!(DEFAULT_IDLE_TIMEOUT_SECS >= 1800);
 /// Default cap of simultaneous connections, one thread each (`--max-connections`).
 /// More are closed at once, before a thread is started.
 const DEFAULT_MAX_CONNECTIONS: usize = 16;
+/// How far back a reader of the live stream can begin (`--live-minutes`). The media lies in the capture anyway: a
+/// longer window takes no space, only a place in memory per segment.
+const DEFAULT_LIVE_MINUTES: u64 = 10;
 /// Connections waiting for their `hello` at the same time. One more pushes the oldest of them
 /// out, so whoever connects and says hello at once always gets in, however many silent
 /// connections a local process keeps opening. Far below `DEFAULT_MAX_CONNECTIONS`, so they cannot
@@ -120,7 +126,7 @@ fn main() {
         _ => (
             "streamtap-sink",
             Err(SinkError::Usage(format!(
-                "usage:\n  streamtap-sink serve (--token-stdin | --token <token>) [--port {DEFAULT_PORT}] [--out captures] [--allow-origin {DEFAULT_ORIGIN}] [--hello-timeout-secs {DEFAULT_HELLO_TIMEOUT_SECS}] [--idle-timeout-secs {DEFAULT_IDLE_TIMEOUT_SECS}] [--max-connections {DEFAULT_MAX_CONNECTIONS}] [--tailnet <pc.example.ts.net> [--devices <devices.json>] [--tailnet-session-hours {DEFAULT_TAILNET_SESSION_HOURS}]]\n  streamtap-sink devices [pair | revoke <id>] (--token-stdin | --token <token>) [--port {DEFAULT_PORT}]\n  streamtap-sink mux <capture-dir> [--out <file.mp4>] [--timeout-secs {DEFAULT_MUX_TIMEOUT_SECS}] [--verbose]
+                "usage:\n  streamtap-sink serve (--token-stdin | --token <token>) [--port {DEFAULT_PORT}] [--out captures] [--allow-origin {DEFAULT_ORIGIN}] [--hello-timeout-secs {DEFAULT_HELLO_TIMEOUT_SECS}] [--idle-timeout-secs {DEFAULT_IDLE_TIMEOUT_SECS}] [--max-connections {DEFAULT_MAX_CONNECTIONS}] [--live-minutes {DEFAULT_LIVE_MINUTES}] [--tailnet <pc.example.ts.net> [--devices <devices.json>] [--tailnet-session-hours {DEFAULT_TAILNET_SESSION_HOURS}]]\n  streamtap-sink devices [pair | revoke <id>] (--token-stdin | --token <token>) [--port {DEFAULT_PORT}]\n  streamtap-sink mux <capture-dir> [--out <file.mp4>] [--timeout-secs {DEFAULT_MUX_TIMEOUT_SECS}] [--verbose]
   streamtap-sink replay <recording.streamtap> [--out captures]"
             ))),
         ),

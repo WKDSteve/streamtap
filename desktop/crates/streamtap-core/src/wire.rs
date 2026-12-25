@@ -42,12 +42,16 @@ pub enum Header {
     Auth {
         signature: String,
     },
-    /// The sink's own command line asks the running sink (loopback only, with the token).
+    /// The sink's own command line or the desktop app asks the running sink (loopback only, with the token).
     Control {
         token: String,
         op: String,
+        /// What it is about: a device, or for `stream` a capture.
         #[serde(default)]
         device: String,
+        /// For whom the app asks (`stream`, `stream-end`): a paired program.
+        #[serde(default)]
+        client: String,
     },
 }
 
