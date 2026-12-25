@@ -184,6 +184,10 @@ The token opens this one capture. It ends when nobody read with it for a minute,
 Locking the source group of the page in the app ends it too, for every program, within about two seconds. It belongs in
 the `Authorization` header only: never in the address, on a command line or in a log.
 
+Locking does not end a stream in two cases. When only some frames of a page are locked, the stream runs on, because the
+app does not know which frame a capture comes from. And a browser that was set up with a pasted token instead of a
+pairing tells the app nothing about its tabs, so the app cannot find the captures of a locked source there.
+
 ```text
 GET /live/1766450000_a1b2c3d4?back=30 HTTP/1.1
 Host: 127.0.0.1:52400
