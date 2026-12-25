@@ -1,5 +1,5 @@
 {
-  "copied_from": "https://github.com/WKDSteve/appkit, ui-kit/src/device-login.golden.json at de205c65fd5b4995cb79d018bd0bca5ee9ead91e (branch ohana/device-login-pruefwerte); changed there first",
+  "copied_from": "https://github.com/WKDSteve/appkit, ui-kit/src/device-login.golden.json at 975f7d877ac8726358c95adb03c16c6764f96f16; changed there first",
   "about": "What a device signs to log in, as fixed examples: the hub (appkit-hub devices.rs), the page (device.ts) and clients in other repositories are tested against them. Changed only together with the number in the first line of the message.",
   "test_key": {
     "about": "A MADE-UP KEY FOR TESTS, public by intent: its private half is the byte 07, 32 times. Never pair a device with it.",
