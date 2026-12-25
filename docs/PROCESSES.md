@@ -22,7 +22,7 @@ processes"):
 
 | Program | Started by | Why | How long | Way |
 | --- | --- | --- | --- | --- |
-| `streamtap-sink serve --port <n> --root <captures> …` | the window | **Start** of the sink: it takes the captures of the browser extension; the token goes over stdin, never on the command line | until **Stop**, or the window ends | child of the window |
+| `streamtap-sink serve --port <n> --out <captures> …` | the window | **Start** of the sink: it takes the captures of the browser extension; the token goes over stdin, never on the command line | until **Stop**, or the window ends | child of the window |
 | `streamtap-sink mux <capture>` | the window | **Mux** of a capture into one `.mp4` | until it is done, cancelled, or the window ends | child of the window |
 | `streamtap-sink sweep --out <captures>` | the window | clears away what the sink left of captures that were only watched, after **Stop**, a crash of the sink or the end of the window; only when `<captures>/live` is there | milliseconds, at most 10 seconds | child of the window |
 | `ffmpeg -hide_banner -version` | the sink | which `ffmpeg` is there | the call, with a time limit | child of the sink |
