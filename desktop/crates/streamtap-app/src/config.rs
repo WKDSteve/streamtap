@@ -33,12 +33,31 @@ pub(crate) struct Settings {
     /// Not written while it is empty, so a config without phones stays the file it was.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) tailnet: String,
+    /// How far back a reader of the live stream can begin (the sink's `--live-minutes`). Only in the file, and only
+    /// when it is not the default; the settings page does not show it.
+    #[serde(
+        default = "default_live_minutes",
+        skip_serializing_if = "is_default_live_minutes"
+    )]
+    pub(crate) live_minutes: u64,
     /// UI language; missing in configs written before it existed.
     #[serde(default, deserialize_with = "lenient")]
     pub(crate) language: Language,
     /// UI theme; missing in configs written before it existed.
     #[serde(default, deserialize_with = "lenient")]
     pub(crate) theme: Theme,
+}
+
+fn default_live_minutes() -> u64 {
+    10
+}
+
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde calls it with a reference"
+)]
+fn is_default_live_minutes(minutes: &u64) -> bool {
+    *minutes == default_live_minutes()
 }
 
 /// A refused setting: the sentence, and the field of the settings form it is about, when it is about one (`port`,
@@ -177,6 +196,7 @@ impl Settings {
             token: Token::generate(),
             captures_dir: data_dir.join("captures"),
             tailnet: String::new(),
+            live_minutes: default_live_minutes(),
             language: Language::default(),
             theme: Theme::default(),
         }
@@ -229,6 +249,9 @@ impl Settings {
                 "the name in the tailnet must be a plain host name: lower case, no https://, no port (pc.example.ts.net)",
             ));
         }
+        if !(1..=60).contains(&self.live_minutes) {
+            return Err("live_minutes must be a whole number from 1 to 60".into());
+        }
         Ok(())
     }
 
@@ -240,6 +263,7 @@ impl Settings {
             && self.token.expose() == other.token.expose()
             && self.captures_dir == other.captures_dir
             && self.tailnet == other.tailnet
+            && self.live_minutes == other.live_minutes
             && self.language == other.language
             && self.theme == other.theme
     }
@@ -298,6 +322,7 @@ mod tests {
             token: "0123456789abcdef0123".into(),
             captures_dir: dir,
             tailnet: String::new(),
+            live_minutes: 10,
             language: Language::System,
             theme: Theme::System,
         }
@@ -337,6 +362,22 @@ mod tests {
             .unwrap()
             .to_path_buf();
         assert!(s.validate().is_err(), "filesystem root");
+    }
+
+    #[test]
+    fn the_window_of_the_live_stream_is_one_to_sixty_minutes_and_written_only_when_chosen() {
+        let with = |minutes| Settings {
+            live_minutes: minutes,
+            ..base()
+        };
+        for (minutes, ok) in [(0, false), (1, true), (60, true), (61, false)] {
+            assert_eq!(with(minutes).validate().is_ok(), ok, "{minutes}");
+        }
+        let text = |s: &Settings| serde_json::to_string(s).unwrap();
+        assert!(!text(&base()).contains("live_minutes"));
+        let read = |text: &str| serde_json::from_str::<Settings>(text).unwrap();
+        assert_eq!(read(&text(&base())).live_minutes, 10);
+        assert_eq!(read(&text(&with(45))).live_minutes, 45);
     }
 
     #[test]

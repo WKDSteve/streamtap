@@ -1,6 +1,8 @@
 use super::*;
 use streamtap_testkit::*;
 
+mod live;
+
 const GIB: u64 = 1 << 30;
 
 /// A fresh directory under the system temp directory, removed again when

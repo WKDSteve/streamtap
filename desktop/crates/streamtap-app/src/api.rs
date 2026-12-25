@@ -34,7 +34,7 @@ use crate::AppState;
 /// The versions this app speaks.
 const VERSIONS: [u32; 1] = [1];
 /// What a program can ask for, by name: a later version of the app adds names, it does not take one away.
-const CAPABILITIES: [&str; 4] = ["sessions", "control", "events", "captures"];
+const CAPABILITIES: [&str; 5] = ["sessions", "control", "events", "captures", "live"];
 /// Port and key for the programs of this user.
 pub(crate) const API_FILE: &str = "api.json";
 /// What the tokens are derived from; for the app only.
@@ -91,6 +91,7 @@ enum Request {
     Stop { id: u64, session: String },
     Captures { id: u64 },
     Capture { id: u64, capture: String },
+    Stream { id: u64, capture: String },
     Subscribe { id: u64 },
 }
 
@@ -423,7 +424,7 @@ fn converse(api: &Arc<Shared>, stream: &TcpStream, lines: &mut BufReader<TcpStre
             break;
         }
         let (id, answer) = match serde_json::from_slice::<Request>(&line) {
-            Ok(request) => api.answer(request, &news),
+            Ok(request) => api.answer(request, client, &news),
             Err(e) => {
                 let id = serde_json::from_slice::<Value>(&line)
                     .ok()
@@ -688,7 +689,58 @@ impl Shared {
         Ok(out)
     }
 
-    fn answer(&self, request: Request, news: &Mutex<Option<News>>) -> (Option<u64>, Answer) {
+    /// The address and the token of the live stream of a running capture, made by the sink for `client`.
+    fn stream(&self, id: &str, client: &str) -> Answer {
+        let list = self.captures();
+        let info = list.captures.iter().find(|c| c.id == id);
+        let info = info.ok_or_else(|| refuse("not-found", "no such capture"))?;
+        if info.drm {
+            return Err(refuse(
+                "drm",
+                "this capture is DRM-protected and has no stream",
+            ));
+        }
+        if !info.live {
+            return Err(refuse("not-live", "this capture is over"));
+        }
+        let locked = |s: &Value| {
+            let captures = s["captures"].as_array();
+            s["locked"] == true && captures.is_some_and(|c| c.iter().any(|c| c == id))
+        };
+        if self.sessions().values().any(locked) {
+            return Err(refuse(
+                "locked",
+                "the source group of this capture is locked in the app",
+            ));
+        }
+        if !self.sink_runs() {
+            return Err(refuse("sink-stopped", "the sink is not running"));
+        }
+        // Asked without the lock: the page and the other programs do not wait for the sink's answer.
+        let (port, token) = {
+            let g = self.state.lock();
+            (g.settings.port, g.settings.token.clone())
+        };
+        let (at, stream) =
+            crate::phones::open_stream(port, &token, id, client).map_err(|(code, sentence)| {
+                let known = ["not-live", "unsupported", "drm"];
+                let code = known.into_iter().find(|k| *k == code);
+                refuse(code.unwrap_or("failed"), sentence)
+            })?;
+        // Revoked while the sink was asked: the streams were taken back before this one was there.
+        if !self.hub.program_known(client) {
+            crate::phones::end_streams(port, &token, client);
+            return Err(refuse("failed", "the pairing was revoked"));
+        }
+        Ok(json!({ "url": format!("http://127.0.0.1:{at}/live/{id}"), "token": stream }))
+    }
+
+    fn answer(
+        &self,
+        request: Request,
+        client: &str,
+        news: &Mutex<Option<News>>,
+    ) -> (Option<u64>, Answer) {
         match request {
             Request::Ping { id } => (Some(id), Ok(json!({}))),
             Request::Sessions { id } => {
@@ -716,6 +768,7 @@ impl Shared {
                 (Some(id), answer)
             }
             Request::Capture { id, capture } => (Some(id), self.capture(&capture)),
+            Request::Stream { id, capture } => (Some(id), self.stream(&capture, client)),
             Request::Subscribe { id } => {
                 let mut news = news.lock().unwrap_or_else(PoisonError::into_inner);
                 if news.is_none() {
@@ -1254,6 +1307,148 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The whole way: the page's connection fills the real sink, a paired program asks for the stream and reads it.
+    #[test]
+    #[allow(clippy::too_many_lines, reason = "one story, told in order")]
+    fn end_to_end_a_paired_program_watches_a_running_capture() {
+        use std::io::BufRead;
+        use streamtap_testkit::lavfi::Fragmented;
+        use tungstenite::client::IntoClientRequest;
+
+        let (st, dir, _server, at) = api("api-stream");
+        let program = paired(&st, &at, true).unwrap();
+        let mut c = Client::connect(&at, &program).unwrap();
+        let mut ask = |capture: &str| c.ask(json!({ "t": "stream", "capture": capture })).unwrap();
+        assert_eq!(ask("1730000000_none")["code"], "not-found");
+        let root = st.lock().settings.captures_dir.clone();
+        write_capture(&root, "1730000000_done", 1, "ended", &line(0, 0, false));
+        std::thread::sleep(LIST_AGE);
+        assert_eq!(
+            ask("1730000000_done")["code"],
+            "not-live",
+            "whether the sink runs or not"
+        );
+        let port = {
+            let mut g = st.lock();
+            g.settings.port = free_port();
+            crate::launch_sink_locked(&st, &mut g, &built_sink()).unwrap();
+            g.settings.port
+        };
+
+        let sink_token = st.lock().settings.token.expose().to_owned();
+        // A page: its connection to the sink, and what it appends.
+        let page = |name: &str| {
+            let mut request = format!("ws://127.0.0.1:{port}/")
+                .into_client_request()
+                .unwrap();
+            let origin = ALLOWED_ORIGIN.trim_end_matches('/').parse().unwrap();
+            request.headers_mut().insert("origin", origin);
+            let mut ws = wait_for("the sink", || {
+                tungstenite::connect(request.clone()).ok().map(|(ws, _)| ws)
+            });
+            let hello = json!({
+                "type": "hello", "token": sink_token, "session": name, "url": "https://video.example/", "title": "x",
+            });
+            ws.send(tungstenite::Message::binary(crate::tests::frame(
+                &hello, b"",
+            )))
+            .unwrap();
+            ws
+        };
+        let running = |name: &str| {
+            wait_for("the capture", || {
+                let found = fs::read_dir(&root).ok()?.flatten().find_map(|e| {
+                    let id = e.file_name().to_string_lossy().into_owned();
+                    (id.ends_with(name) && e.path().join("index.jsonl").exists()).then_some(id)
+                });
+                std::thread::sleep(LIST_AGE);
+                found
+            })
+        };
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fixture = fixture.join("../streamtap-sink/tests/fixtures/switch-low.mp4");
+        let video = fs::read(fixture).unwrap();
+        let cut = Fragmented::new(&video);
+        let head = |kind: &str, at: Option<usize>| {
+            json!({
+                "type": "segment", "sb": 1, "seq": at.map_or(1, |i| i + 2), "isInit": at.is_none(), "kind": kind,
+                "mime": format!("video/{kind}"), "timescale": 1000, "tfdt": at.map(|i| i * 1000),
+                "dur": at.map(|_| 1000),
+            })
+        };
+        let append = |ws: &mut tungstenite::WebSocket<_>, header: &Value, bytes: &[u8]| {
+            ws.send(tungstenite::Message::binary(crate::tests::frame(
+                header, bytes,
+            )))
+            .unwrap();
+        };
+
+        let mut other = page("webm");
+        append(&mut other, &head("webm", Some(0)), b"\x1f\x43\xb6\x75\x80");
+        let webm = running("webm");
+        wait_for("the media", || {
+            (ask(&webm)["code"] == "unsupported").then_some(())
+        });
+
+        let mut ws = page("mp4");
+        append(&mut ws, &head("mp4", None), &cut.init);
+        append(&mut ws, &head("mp4", Some(0)), &cut.media[0].bytes);
+        let id = running("mp4");
+        let got = ask(&id);
+        let (url, token) = (&got["result"]["url"], &got["result"]["token"]);
+        let (url, token) = (url.as_str().expect("a url"), token.as_str().unwrap());
+        assert!(!url.contains(token));
+        let (host, path) = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        assert!(host.starts_with("127.0.0.1:") && host != format!("127.0.0.1:{port}"));
+        assert_eq!(path, format!("live/{id}"));
+
+        let mut stream = TcpStream::connect(host).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        let request = format!(
+            "GET /{path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = BufReader::new(stream);
+        let mut first = String::new();
+        answer.read_line(&mut first).unwrap();
+        assert_eq!(first, "HTTP/1.1 200 OK\r\n");
+        // The picture of the page, as it came.
+        let media = &cut.media[0].bytes;
+        let data = &media[media.len() - 200..];
+        let mut seen = Vec::new();
+        while !seen.windows(data.len()).any(|w| w == data) {
+            let mut some = [0; 4096];
+            let n = answer.read(&mut some).unwrap();
+            assert!(n > 0, "the answer ended without the media");
+            seen.extend_from_slice(&some[..n]);
+        }
+
+        // The user takes the pairing back: the stream ends too, though the capture goes on.
+        crate::revoke_browser(&st, &program.client, None).unwrap();
+        let mut rest = Vec::new();
+        let end = answer.read_to_end(&mut rest);
+        assert!(
+            end.is_ok(),
+            "the connection is over, not only silent: {end:?}"
+        );
+        assert!(!rest.ends_with(b"0\r\n\r\n"), "cut, not ended");
+        assert!(running("mp4") == id && ws.can_write());
+        let log: Vec<String> = st.lock().log.iter().cloned().collect();
+        assert!(
+            log.iter().any(|l| l.contains("live stream: listening on")),
+            "{log:?}"
+        );
+        assert!(!log.iter().any(|l| l.contains(token)), "{log:?}");
+        st.shutdown();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Captures that are over are no news, also not after a look at the folder that failed or in another folder.
     #[test]
     fn a_folder_that_cannot_be_read_does_not_make_old_captures_new() {
@@ -1345,6 +1540,7 @@ mod tests {
             "stop",
             "captures",
             "capture",
+            "stream",
             "subscribe",
             "event",
         ] {

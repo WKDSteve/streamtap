@@ -30,7 +30,7 @@ const MAX_WAITING: usize = 4_096;
 const MAX_ENTRIES: usize = 100_000;
 
 /// One segment of a capture: when it plays (microseconds, in decode order) and where it lies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Segment {
     pub sb: u32,
     pub ms: Option<u32>,
@@ -42,6 +42,8 @@ pub struct Segment {
     pub sync: bool,
     pub offset: u64,
     pub len: u64,
+    /// The `timestampOffset` it was appended with (seconds); `start` and `end` hold it already, its bytes do not.
+    pub tso: Option<f64>,
 }
 
 impl Segment {
@@ -64,12 +66,13 @@ impl Segment {
             sync,
             offset: row.offset,
             len: row.len,
+            tso: row.tso,
         })
     }
 }
 
 /// What comes next in the stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Next {
     /// A new init, of these parts: (`SourceBuffer`, part), in order of the `SourceBuffer`.
     Section(Vec<(u32, u32)>),
@@ -218,14 +221,17 @@ impl Order {
     }
 
     /// Whether `head` can go out: every other track has media waiting (which then plays later) or is that far
-    /// already, or the wait is over.
+    /// already, or the wait is over. A track is only heard of with its first media, so one that is alone at the
+    /// beginning waits too: else every stream would begin with a short section of one track.
     fn ready(&self, sb: u32, head: &Waiting, now: u64) -> bool {
+        let alone = self.tracks.len() == 1 && self.tracks[&sb].part.is_none();
         now.saturating_sub(head.since) >= WAIT_MS
-            || self.tracks.iter().all(|(other, track)| {
-                *other == sb
-                    || !track.waiting.is_empty()
-                    || track.out.is_some_and(|out| out >= head.segment.start)
-            })
+            || !alone
+                && self.tracks.iter().all(|(other, track)| {
+                    *other == sb
+                        || !track.waiting.is_empty()
+                        || track.out.is_some_and(|out| out >= head.segment.start)
+                })
     }
 
     /// Begins a section with what waits now, else with what each track last had.
@@ -275,7 +281,7 @@ impl Order {
 }
 
 /// One entry of a [`Window`]: a segment and the section it belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Entry {
     pub section: u64,
     pub segment: Segment,
@@ -284,7 +290,7 @@ pub struct Entry {
 }
 
 /// What a reader finds at its place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Read {
     Entry(Entry),
     /// It has everything there is.

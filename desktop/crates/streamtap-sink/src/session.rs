@@ -154,6 +154,8 @@ pub(crate) struct Session {
     /// Dedupe entries of all tracks and parts of this session.
     pub(crate) seen_total: usize,
     pub(crate) seen_limit_logged: bool,
+    /// Its place among the captures that can be watched (`stream.rs`); None for a recording that is replayed.
+    pub(crate) live: Option<Running>,
 }
 
 /// A page-controlled string for the terminal: printable ASCII only, at most
@@ -481,6 +483,7 @@ impl Session {
             stopped: false,
             seen_total: 0,
             seen_limit_logged: false,
+            live: None,
         }))
     }
 
@@ -553,6 +556,11 @@ impl Session {
         let track = self.tracks.get_mut(&sb).expect("present");
         track.file.write_all(payload)?;
         self.index.write_all(&line_buf)?;
+        if let Some(live) = &self.live {
+            if h.seq_mode || h.container().is_webm() {
+                live.capture.unsupported.store(true, Ordering::SeqCst);
+            }
+        }
         track.offset += payload.len() as u64;
         track.bytes += payload.len() as u64;
         track.segments += 1;
@@ -672,13 +680,25 @@ impl Session {
                 self.dir.display()
             );
             track.refused = true;
+            self.no_stream();
         }
         self.tracks.insert(sb, track);
         Ok(true)
     }
 
+    /// A track of this capture is protected: whoever watches it is cut off, and nobody can begin to.
+    fn no_stream(&self) {
+        if let Some(live) = &self.live {
+            live.capture.drm.store(true, Ordering::SeqCst);
+            live.capture.news.notify_all();
+        }
+    }
+
     /// Records whether `sb` is refused as DRM beyond this connection.
     pub(crate) fn remember_refusal(&self, sb: u32, refused: bool) {
+        if refused {
+            self.no_stream();
+        }
         if self.id.is_empty() {
             return;
         }
