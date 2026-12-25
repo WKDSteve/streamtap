@@ -36,3 +36,6 @@ TESTS/sheets/out/
 
 # Agent worktrees (marksman reads only .gitignore)
 .claude/worktrees/
+
+# What a tool writes for itself at the root of the repository
+/scratch-*
