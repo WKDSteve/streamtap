@@ -318,10 +318,13 @@ const notSavedLine = (s) => {
   return s.name ? t("notSavedName", { error, name: s.name }) : t("notSaved", { error });
 };
 
-const linkState = (s) =>
-  !s || !s.links
-    ? t("linkNone")
-    : t("linkState", { connected: t(s.connected ? "linkConnected" : "linkNotConnected"), sent: s.sent, bytes: fmtBytes(s.sentBytes), dropped: s.dropped });
+const linkState = (s) => {
+  if (!s || !s.links) return t("linkNone");
+  if (s.refused) return t("linkRefused");
+  const state = linkCounts(s);
+  return s.watched ? t("linkWatched", { state }) : state;
+};
+const linkCounts = (s) => t("linkState", { connected: t(s.connected ? "linkConnected" : "linkNotConnected"), sent: s.sent, bytes: fmtBytes(s.sentBytes), dropped: s.dropped });
 
 // What a recording on this device is doing, first line first.
 const fileLines = (f) => {

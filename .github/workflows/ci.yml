@@ -265,6 +265,8 @@ jobs:
       - run: node desktop/scripts/test-check-recording.mjs
       # The target "the sink over the tailnet": pairing, the login with a non-extractable key, every refusal, fake sink.
       - run: node extension/scripts/test-tailnet.mjs
+      # A tab that is only watched: nothing of it is sent before the sink said that it keeps nothing, fake sink.
+      - run: node extension/scripts/test-watch.mjs
       # The popup in a fake DOM: forged values come out as text, never as markup.
       - run: node extension/scripts/test-popup.mjs
       # The sink link's lost-init and drain paths with a fake WebSocket (no arguments: mock mode, no sink).

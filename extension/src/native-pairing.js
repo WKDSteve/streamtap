@@ -16,6 +16,9 @@
 // stays stored here. It asks first: an app that does not know the message would
 // end the link on it, so nothing about the policy leaves before that.
 //
+// A tab can also be chosen to be only watched: the sink then keeps nothing of it (sink-link.js). The app asks first
+// for this as well, and only then the tab list says of each tab how it stands (`watch`).
+//
 // Everything that arrives from the host is checked field by field; everything
 // that leaves is built here (page-controlled strings are cleaned and bounded).
 // The token is never logged.
@@ -46,10 +49,14 @@ const np = {
   //   sources(): Promise<overview>, storeSources(set): Promise<boolean> }
   deps: null,
   sourcesAsked: false, // the app of this connection knows the source policy
+  watchAsked: false, // it knows tabs that are only watched
   port: null,
   status: { connected: false, pairing: null, error: null },
   selected: new Set(), // tab ids that are tapped (mode "selected")
   origins: new Map(), // tab id -> the origin the tab was chosen on; a tab that leaves it is no longer chosen
+  // Tab ids whose choice was "only watched". An id stays here after the choice ended, until the tab is chosen to be
+  // kept or closes: what a page still sends then must not be kept either.
+  watched: new Set(),
   ready: Promise.resolve(),
   backoff: NP_BACKOFF_MIN_MS,
   retryTimer: null,
@@ -148,7 +155,8 @@ const npClearPaired = async () => {
 
 const npPersistSelected = () => {
   try {
-    return chrome.storage.session.set({ tapTabs: [...np.selected], tapOrigins: Object.fromEntries(np.origins) });
+    // In one write: a restored tab always comes with how it was chosen.
+    return chrome.storage.session.set({ tapTabs: [...np.selected], tapOrigins: Object.fromEntries(np.origins), tapWatched: [...np.watched] });
   } catch (e) {
     return Promise.resolve();
   }
@@ -177,12 +185,14 @@ const npNotifyTab = (tabId, on) => {
 // MediaSource is accepted, and the choice is bound to that tab's origin (see
 // npTapState). Switching on reloads the tab once: a stream that is already
 // playing has appended its init segment, and a capture without it is useless.
-const npSetTap = async (tabId, on) => {
-  if (!Number.isInteger(tabId) || tabId <= 0 || typeof on !== "boolean") return false;
+// `keep` false: the tab is only watched. Changing that reloads the tab as well;
+// what ran until then ends as it began.
+const npSetTap = async (tabId, on, keep = true) => {
+  if (!Number.isInteger(tabId) || tabId <= 0 || typeof on !== "boolean" || typeof keep !== "boolean") return false;
   const media = on ? npListedTabs().find((t) => t.id === tabId) : null;
   const origin = media ? npOriginOf(media.url) : "";
   if (on && !origin) return false;
-  if (on === np.selected.has(tabId)) return true;
+  if (on === np.selected.has(tabId) && (!on || keep === !np.watched.has(tabId))) return true;
   // The content scripts of a locked tab copy nothing: refused, and the list says why.
   if (on && (await npJudge(media))?.state === "locked") {
     npScheduleSend(true);
@@ -190,8 +200,9 @@ const npSetTap = async (tabId, on) => {
   }
   const next = new Set(np.selected);
   if (on) {
-    if (next.size >= NP_MAX_TABS) return false;
+    if (next.size >= NP_MAX_TABS && !next.has(tabId)) return false;
     next.add(tabId);
+    npWatch(tabId, !keep);
     np.origins.set(tabId, origin);
   } else {
     next.delete(tabId);
@@ -206,6 +217,32 @@ const npSetTap = async (tabId, on) => {
   }
   npScheduleSend(true);
   return true;
+};
+
+const npWatch = (tabId, watched) => {
+  np.watched.delete(tabId);
+  if (watched) np.watched.add(tabId);
+  for (const id of [...np.watched]) {
+    if (np.watched.size <= 2 * NP_MAX_TABS) break;
+    if (!np.selected.has(id) && id !== tabId) np.watched.delete(id);
+  }
+};
+
+// What the link to the sink asks once per video: is nothing of this tab to be kept? A manual setup in the popup taps
+// every tab and keeps it.
+const npOnlyWatched = async (tabId) => {
+  await np.ready;
+  if (!np.watched.has(tabId)) return false;
+  const v = await chrome.storage.local.get({ tapMode: "all" });
+  return v.tapMode === "selected";
+};
+
+// How a tab stands for the app: "ready" (it can be only watched; a tab that is tapped now is kept), "only" (it is only
+// watched), or "refused" (it was to be, but no sink says that it keeps nothing, so nothing is sent).
+const npWatchState = (tabId) => {
+  if (!np.selected.has(tabId) || !np.watched.has(tabId)) return "ready";
+  const link = typeof sinkLinkStatus === "function" ? sinkLinkStatus(tabId) : null;
+  return link && link.refused ? "refused" : "only";
 };
 
 // What a content script asks when it starts: is this tab tapped? The user
@@ -291,6 +328,7 @@ const npTabList = async () => {
       tapping: np.selected.has(t.id),
       active: active.has(t.id),
       ...(np.sourcesAsked ? { source: await npJudge(t) } : {}),
+      ...(np.watchAsked ? { watch: npWatchState(t.id) } : {}),
     });
   }
   return out;
@@ -309,7 +347,7 @@ const npSend = (msg) => {
 const npSendTabs = async (force) => {
   if (!np.port || np.status.pairing !== "approved") return;
   const tabsList = await npTabList();
-  const sig = JSON.stringify(tabsList.map((t) => [t.id, t.title, t.host, t.drm, t.tapping, t.active, !!t.favicon, t.source]));
+  const sig = JSON.stringify(tabsList.map((t) => [t.id, t.title, t.host, t.drm, t.tapping, t.active, !!t.favicon, t.source, t.watch]));
   if (!force && sig === np.lastSig) return;
   np.lastSig = sig;
   np.lastSentAt = Date.now();
@@ -401,7 +439,12 @@ const npOnMessage = async (m) => {
       if (np.status.pairing === "approved" && npValidCredentials(m)) await npStoreCredentials(m);
       break;
     case "tap":
-      if (np.status.pairing === "approved") await npSetTap(m.tab, m.on);
+      if (np.status.pairing === "approved") await npSetTap(m.tab, m.on, m.keep);
+      break;
+    case "watch":
+      if (np.status.pairing !== "approved") return;
+      np.watchAsked = true;
+      npScheduleSend(false);
       break;
     case "sources":
       if (np.status.pairing !== "approved" || !np.deps.sources) return;
@@ -489,6 +532,7 @@ const npConnect = () => {
   }
   np.port = port;
   np.sourcesAsked = false;
+  np.watchAsked = false;
   np.status = { connected: true, pairing: null, error: null };
   npChanged();
   port.onMessage.addListener((m) => {
@@ -538,7 +582,8 @@ const npRetryNow = () => {
 
 // A closed tab is no longer tapped.
 const npTabClosed = (tabId) => {
-  if (np.selected.has(tabId)) {
+  const watched = np.watched.delete(tabId);
+  if (watched || np.selected.has(tabId)) {
     const next = new Set(np.selected);
     next.delete(tabId);
     np.selected = next;
@@ -553,9 +598,10 @@ const npInit = (deps) => {
   np.ready = (async () => {
     try {
       const writes = np.retryWrites;
-      const v = await chrome.storage.session.get({ tapTabs: [], tapOrigins: {}, npPausedUntil: 0, npBackoff: 0 });
+      const v = await chrome.storage.session.get({ tapTabs: [], tapOrigins: {}, tapWatched: [], npPausedUntil: 0, npBackoff: 0 });
       // A pair-now (or a new state) while this was read is newer than what was read.
       if (np.retryWrites === writes) npRestoreRetry(v);
+      if (Array.isArray(v.tapWatched)) for (const n of v.tapWatched) if (Number.isInteger(n) && n > 0) np.watched.add(n);
       const origins = v.tapOrigins && typeof v.tapOrigins === "object" ? v.tapOrigins : {};
       if (Array.isArray(v.tapTabs)) {
         // A tab without a stored web origin cannot be checked later: it is not chosen.
@@ -571,6 +617,7 @@ const npInit = (deps) => {
     } catch (e) {
       np.selected = new Set();
       np.origins = new Map();
+      np.watched = new Set();
     }
   })();
   // After the restore: a pause from before the worker was ended still holds.

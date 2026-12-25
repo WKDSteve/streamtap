@@ -25,6 +25,7 @@ const SINK_MAX_BACKLOG = 128 * 1024 * 1024; // data: URL chars received, not yet
 const SINK_STABLE_MS = 5000; // a socket open this long resets the backoff
 const SINK_RETRY_MIN_MS = 1000; // first reconnect delay, and the one a stable socket restarts at
 const SINK_RETRY_MAX_MS = 10000; // the backoff doubles up to this
+const SINK_CONFIRM_MS = 10000; // for the sink to say that it keeps nothing (WatchSocket)
 const SINK_MAX_SB = 32; // distinct SourceBuffer ids per link (background.js MAX_SB_PER_MS)
 const sinkEnc = new TextEncoder();
 
@@ -294,6 +295,80 @@ const sinkRetryNow = () => {
   }
 };
 
+// A socket to the sink for a tab that is only watched, of which nothing may be kept. sink-link.js uses it in place of a
+// WebSocket: readyState, bufferedAmount, send, close, onopen, onclose. It says hello itself and counts as open only
+// once the sink answered that it keeps nothing. A sink that does not know the word overlooks it, keeps what comes and
+// says nothing: so without the answer no media leaves the browser, and `refused` says so.
+class WatchSocket {
+  constructor(url, hello) {
+    this.readyState = WebSocket.CONNECTING;
+    this.saidHello = true;
+    this.refused = false;
+    this.onopen = null;
+    this.onclose = null;
+    this.onerror = null;
+    this._timer = null;
+    this._ws = new WebSocket(url);
+    const ws = this._ws;
+    ws.onopen = () => {
+      ws.send(hello);
+      // Timeout of the answer; the socket keeps the worker alive meanwhile.
+      this._timer = setTimeout(() => this._refuse(), SINK_CONFIRM_MS);
+    };
+    ws.onmessage = (ev) => {
+      if (this.readyState !== WebSocket.CONNECTING) return;
+      if (!sinkKeepsNothing(ev.data)) return this._refuse();
+      clearTimeout(this._timer);
+      this.readyState = WebSocket.OPEN;
+      if (this.onopen) this.onopen();
+    };
+    ws.onclose = () => {
+      clearTimeout(this._timer);
+      this.readyState = WebSocket.CLOSED;
+      if (this.onclose) this.onclose();
+    };
+    ws.onerror = () => {};
+  }
+
+  get bufferedAmount() {
+    return this._ws.bufferedAmount;
+  }
+
+  send(data) {
+    if (this.readyState === WebSocket.OPEN) this._ws.send(data);
+  }
+
+  close() {
+    clearTimeout(this._timer);
+    this._ws.close();
+  }
+
+  _refuse() {
+    this.refused = true;
+    this.close();
+  }
+}
+
+const sinkKeepsNothing = (data) => {
+  if (typeof data !== "string" || data.length > 200) return false;
+  try {
+    const said = JSON.parse(data);
+    return Boolean(said) && said.t === "hello" && said.keep === false;
+  } catch (e) {
+    return false;
+  }
+};
+
+// Nobody there promises to keep nothing of a tab that is only watched: nothing of it is sent, and it is not asked
+// again (each attempt would leave a folder in an older sink) until the video starts anew or the pairing changes. The
+// popup and the app say so.
+const linkRefused = (link) => {
+  link.refused = true;
+  linkDropPending(link);
+  link.nextRetryAt = Infinity;
+  if (typeof npScheduleSend === "function") npScheduleSend(false);
+};
+
 const linkConnect = async (link) => {
   // A gone link is never admitted again (overflow), so it opens no new
   // socket; its late items reach linkSend before its cleanup runs.
@@ -302,6 +377,15 @@ const linkConnect = async (link) => {
   link.connecting = true;
   const settings = await sinkSettings();
   let ws = null;
+  const watched = link.hello.keep === false;
+  if (watched && settings && (settings.file || settings.tailnet)) {
+    // A file on this device is kept, and the sink is not asked over the tailnet.
+    link.connecting = false;
+    linkRefused(link);
+    linkRelease(link);
+    return;
+  }
+  const hello = settings ? sinkFrame({ type: "hello", token: settings.token, ...link.hello }) : null;
   if (settings && settings.file) {
     ws = new FileRecorder(link.tabId, link.hello.url, settings.mode);
   } else if (settings && settings.tailnet) {
@@ -309,7 +393,8 @@ const linkConnect = async (link) => {
     ws = new TailnetSocket(settings.tailnet);
   } else if (settings) {
     try {
-      ws = new WebSocket(`ws://127.0.0.1:${settings.port}/`);
+      const url = `ws://127.0.0.1:${settings.port}/`;
+      ws = watched ? new WatchSocket(url, hello) : new WebSocket(url);
     } catch (e) {
       ws = null;
     }
@@ -327,7 +412,8 @@ const linkConnect = async (link) => {
   let openedAt = 0;
   ws.onopen = () => {
     openedAt = Date.now();
-    ws.send(sinkFrame({ type: "hello", token: settings.token, ...link.hello }));
+    link.refused = false;
+    if (!ws.saidHello) ws.send(hello);
     // An init that had to make room cannot be replayed: that SourceBuffer
     // resumes at its next init (in the queue or later), and the sink is told.
     const resume = new Set();
@@ -388,6 +474,11 @@ const linkConnect = async (link) => {
   };
   ws.onclose = () => {
     if (link.ws === ws) link.ws = null;
+    if (ws.refused === true) {
+      linkRefused(link);
+      linkRelease(link);
+      return;
+    }
     linkDropPending(link);
     linkRelease(link);
     // A recording closed to be saved (file-target.js) refuses nothing: the next segment starts a new one at once.
@@ -511,6 +602,7 @@ chrome.runtime.onConnect.addListener((port) => {
     dropped: 0,
     nextRetryAt: 0,
     retryDelay: SINK_RETRY_MIN_MS,
+    refused: false, // only watched, and the sink did not say that it keeps nothing
   };
   if (!sinkLinks.has(tabId)) sinkLinks.set(tabId, new Map());
   sinkLinks.get(tabId).set(portId, link);
@@ -570,10 +662,13 @@ chrome.runtime.onConnect.addListener((port) => {
           // Nothing is tapped in a private window (content.js); should such a tab get here all the same, its
           // address and title stay here: they would end in session.json, the sink's output or a file name.
           const named = port.sender.tab.incognito !== true;
+          // Asked once: what began as only watched stays that to its end, whatever is chosen for the tab meanwhile.
+          const watched = typeof npOnlyWatched === "function" && (await npOnlyWatched(tabId));
           link.hello = {
             session: String(msg.session || "").slice(0, 64),
             url: named ? String(port.sender.url || "").slice(0, 2048) : "",
             title: named ? String(msg.title || "").slice(0, 300) : "",
+            ...(watched ? { keep: false } : {}),
           };
           if (linkAdmit(link)) linkConnect(link);
           return;
@@ -677,13 +772,15 @@ chrome.runtime.onConnect.addListener((port) => {
 const sinkLinkStatus = (tabId) => {
   const m = sinkLinks.get(tabId);
   if (!m) return null;
-  const s = { connected: false, links: 0, sent: 0, sentBytes: 0, dropped: 0 };
+  const s = { connected: false, links: 0, sent: 0, sentBytes: 0, dropped: 0, watched: false, refused: false };
   for (const l of m.values()) {
     s.links++;
     s.connected = s.connected || !!(l.ws && l.ws.readyState === WebSocket.OPEN);
     s.sent += l.sent;
     s.sentBytes += l.sentBytes;
     s.dropped += l.dropped;
+    s.watched = s.watched || !!(l.hello && l.hello.keep === false);
+    s.refused = s.refused || l.refused;
   }
   return s;
 };
