@@ -49,6 +49,10 @@ class OutsideTheCodePage(unittest.TestCase):
         self.finds(f'src/a.rs:1: starts a process itself: fn f() {{ Command::new("{ESCAPED}"); }}',
                    "check-process-starts.py")
 
+    def test_the_name_of_a_file_with_a_control_character(self):
+        self.write(f"{ARROW}.md", "a" + chr(8) + "b\n")
+        self.finds(f"{ESCAPED}.md:1: U+0008", "check-control-chars.py")
+
     def test_the_name_of_a_file_with_a_colour(self):
         self.write(f"ui/src/{ARROW}.css", "a { color: #fff; }\n")
         self.finds(f"ui/src/{ESCAPED}.css:1: #fff", "check-color-literals.py", "--root", "ui/src")

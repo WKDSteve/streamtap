@@ -4,8 +4,8 @@
 A tab and a backspace in the path of a README (an install folder) went by
 unseen; a bidirectional override in source hides what the code does (the
 "Trojan Source" trick). This reads every file `git ls-files` lists, skips
-binary files (a NUL byte in a file that is not named like text), and rejects invalid UTF-8 (a stray Latin-1 byte
-makes editors refuse the file) and:
+binary files (a NUL byte in a file that is not named like text), and rejects
+invalid UTF-8 (a stray Latin-1 byte makes editors refuse the file) and:
 
   * C0 controls except line feed and carriage return, and DEL; a TAB too, except in the files
     whose format needs it (Makefile, *.mk, *.tsv, .gitmodules);
@@ -56,14 +56,16 @@ BAD = re.compile(
 # Files that carry such characters on purpose.
 ALLOWED: dict[str, str] = {}
 
-# A TAB belongs to the format of these files (rule NREL-14); everywhere else it is refused, since
-# a tab in a text is nearly always a lost backslash-t (rule APP-02).
+# A TAB belongs to the format of these files; everywhere else it is refused, since
+# a tab in a text is nearly always a lost backslash-t.
 TAB_FILE_NAMES = ("Makefile", "GNUmakefile", ".gitmodules")
 TAB_FILE_SUFFIXES = (".mk", ".tsv")
 
 # Files with these suffixes are text even when they hold a NUL byte, which is then a finding.
-TEXT_SUFFIXES = (".rs", ".js", ".mjs", ".py", ".md", ".toml", ".json", ".html", ".css", ".yml",
-                 ".yaml", ".ps1", ".txt", ".lock")
+TEXT_SUFFIXES = (
+    ".c", ".cpp", ".css", ".h", ".hpp", ".html", ".js", ".json", ".lock", ".lua", ".md", ".mjs",
+    ".ps1", ".py", ".rs", ".sh", ".svelte", ".toml", ".ts", ".txt", ".yaml", ".yml",
+)
 
 
 def tracked_files():
@@ -112,10 +114,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--allow", nargs="*", default=[], help="extra paths to skip")
     args = parser.parse_args()
-    # A pipe on Windows gets the locale code page (cp1252): a path outside it must print as an
-    # escape, not end the run with a UnicodeEncodeError in place of the findings.
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(errors="backslashreplace")
     skip = set(ALLOWED) | set(args.allow)
     bad = 0
     for path in tracked_files():
@@ -142,4 +140,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # Redirected on Windows, stdout has the code page: a character outside it (a file name)
+    # is printed escaped then, as stderr does, instead of ending the run.
+    sys.stdout.reconfigure(errors="backslashreplace")
     sys.exit(main())
