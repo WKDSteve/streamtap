@@ -115,7 +115,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Options, String> {
 }
 
 /// An absolute folder that is not a drive root, without a trailing separator.
-fn place(dir: &str) -> Result<PathBuf, String> {
+pub(crate) fn place(dir: &str) -> Result<PathBuf, String> {
     let path = Path::new(dir);
     if dir.contains('"') || !path.is_absolute() {
         return Err(format!("not an absolute path: '{dir}'"));

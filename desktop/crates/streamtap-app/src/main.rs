@@ -7,6 +7,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+#[cfg(any(windows, test))]
+mod app_data;
 mod captures;
 mod check_start;
 mod config;
@@ -832,7 +834,7 @@ fn main() -> ExitCode {
     // What the entry in Settings > Apps runs: the app removes its install and never opens its window.
     #[cfg(windows)]
     if let Some(args) = uninstall::asked(&std::env::args().skip(1).collect::<Vec<_>>()) {
-        return appkit_uninstall::run(&uninstall::PRODUCT, args);
+        return uninstall::run(args);
     }
     let context = tauri::generate_context!();
     // `--check-start`: would the app start? One line, no window, no sink started (`check_start`).
