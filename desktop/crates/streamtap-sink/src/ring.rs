@@ -654,6 +654,21 @@ mod tests {
         fs::remove_dir_all(out).expect("clean");
     }
 
+    /// A file holds one part: where another one goes on at the same place, it gets a file of its own.
+    #[test]
+    fn a_part_that_goes_on_where_another_one_ended_has_its_own_file() {
+        let budget = budget(GIB);
+        let (out, _, ring) = ring("parts", &budget);
+        for (part, at, n) in [(0, 0, 1), (1, 1000, 2)] {
+            assert!(ring.write((1, part), at, &block(n), false).expect("write"));
+        }
+        assert_eq!(ring.files(), 2);
+        assert_eq!(ring.read(1, 1, 1000, 1000).expect("read"), block(2));
+        assert!(!ring.has(1, 0, 1000));
+        drop(ring);
+        fs::remove_dir_all(&out).expect("cleanup");
+    }
+
     #[test]
     fn the_file_that_is_written_to_stays_until_nothing_comes_for_a_while() {
         let budget = budget(GIB);
