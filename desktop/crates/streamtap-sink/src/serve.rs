@@ -380,6 +380,7 @@ pub(crate) fn run_serve(args: &[String]) -> Result<(), SinkError> {
     let refusals = Arc::new(Refusals::default());
     let live = Live::new(live);
     fs::create_dir_all(&out).map_err(|e| SinkError::io("cannot create", Some(out.clone()), e))?;
+    crate::ring::sweep(&out);
     // Before the port is bound: a list of devices that cannot be read stops the start.
     let tailnet = tailnet.as_ref().map(Tailnet::open).transpose()?;
 
@@ -680,6 +681,7 @@ fn before_hello(
             if door.token.matches(token.as_bytes()) {
                 let answer = match op.as_str() {
                     "stream" => stream::control(door.live, &device, &client),
+                    "watched" => serde_json::json!({ "ok": true, "watched": door.live.watched() }),
                     "stream-end" => {
                         serde_json::json!({ "ok": true, "ended": door.live.revoke(&client, &device) })
                     }
@@ -695,6 +697,39 @@ fn before_hello(
         }
         _ => eprintln!("{peer}: a device message out of place, closing"),
     }
+}
+
+/// Begins the session of a valid `hello`. `None`: there is no room for one, or the browser is gone.
+fn begin(
+    ws: &mut tungstenite::WebSocket<Timed>,
+    peer: std::net::SocketAddr,
+    live: &Arc<Live>,
+    out: &Path,
+    opening: Opening<'_>,
+    budget: &Arc<Budget>,
+    refusals: &Arc<Refusals>,
+) -> Result<Option<Session>, SinkError> {
+    // A spent process budget creates no further directories.
+    let Some(mut s) = Session::open(out, opening, budget, refusals)
+        .map_err(|e| SinkError::io("open session", None, e))?
+    else {
+        eprintln!("{peer}: --max-total-gib reached, closing");
+        return Ok(None);
+    };
+    let dir = s.dir.display();
+    let Some(ring) = s.ring.clone() else {
+        println!("{peer}: session {dir} ({})", printable(opening.url, 300));
+        s.live = Some(live.enter(&s.dir));
+        return Ok(Some(s));
+    };
+    // The address of what is not kept is not kept in a log either.
+    println!("{peer}: session {dir} (only watched)");
+    let running = live.enter_watched(&s.dir, ring);
+    s.live = Some(running.map_err(|e| SinkError::io("follow the session", None, e))?);
+    // An older sink would overlook the word and keep everything: media only comes after this answer.
+    let word = serde_json::json!({ "t": "hello", "keep": false });
+    let told = ws.send(tungstenite::Message::text(word.to_string()));
+    Ok(told.is_ok().then_some(s))
 }
 
 /// The read loop of a connection: `hello`, then segments and events until it ends.
@@ -748,6 +783,7 @@ pub(crate) fn run_session(
                     session: id,
                     url,
                     title,
+                    keep,
                 },
                 None,
             ) => {
@@ -756,20 +792,16 @@ pub(crate) fn run_session(
                     eprintln!("{peer}: wrong token, closing");
                     break;
                 }
-                // A spent process budget creates no further directories.
-                let Some(mut s) = Session::open(out, &id, &url, &title, budget, refusals)
-                    .map_err(|e| SinkError::io("open session", None, e))?
-                else {
-                    eprintln!("{peer}: --max-total-gib reached, closing");
-                    break;
+                let opening = Opening {
+                    id: &id,
+                    url: &url,
+                    title: &title,
+                    watched: (!keep).then(|| door.live.window()),
                 };
-                println!(
-                    "{peer}: session {} ({})",
-                    s.dir.display(),
-                    printable(&url, 300)
-                );
-                s.live = Some(door.live.enter(&s.dir));
-                session = Some(s);
+                session = begin(&mut ws, peer, door.live, out, opening, budget, refusals)?;
+                if session.is_none() {
+                    break;
+                }
                 // In: the deadline is spent, silence is judged by the idle timeout now, and
                 // no later connection can push this one out.
                 ws.get_mut().worked();

@@ -1,12 +1,15 @@
 //! Reads the index of a running capture as it grows and keeps the last minutes of it in the order of the stream.
 
 use super::*;
+use crate::ring::Places;
 use crate::stream::Capture;
 use streamtap_core::join::{join, starts_with_key, Joined, Unfit};
 use streamtap_core::live::{Next, Order, Segment, Window, WAIT_MS};
 
 /// How often the index is looked at. It is one read at its end.
 const FOLLOW_POLL: Duration = Duration::from_millis(40);
+/// How often a capture that is only watched lets go of what fell out of the window.
+const RELEASE_EVERY: Duration = Duration::from_secs(1);
 /// Most of the index that is read in one go.
 const INDEX_CHUNK: u64 = 4 * 1024 * 1024;
 /// Most of a `moof` that is read to see how a segment begins.
@@ -98,14 +101,14 @@ impl Piece {
     }
 
     /// Reads on from box to box, only their headers.
-    fn look(&mut self, dir: &Path) -> io::Result<Shape> {
+    fn look(&mut self, capture: &Capture) -> io::Result<Shape> {
         let (sb, part, offset) = (self.row.sb, self.row.part, self.row.offset);
         while self.at < self.row.len {
             let left = self.row.len - self.at;
             if left < 8 {
                 return Ok(Shape::Cut);
             }
-            let head = read_at(dir, sb, part, offset + self.at, left.min(16))?;
+            let head = capture.read(sb, part, offset + self.at, left.min(16))?;
             let field = |from: usize, len: usize| be_uint(&head, from, len);
             let size = match field(0, 4) {
                 Some(1) if head.len() < 16 => return Ok(Shape::Cut),
@@ -152,6 +155,9 @@ struct Follower<'a> {
     began: Instant,
     /// Milliseconds the clock of the order is ahead: what lies in the past waits for nothing.
     ahead: u64,
+    /// How far the media of each part was seen in the index.
+    seen: Places,
+    released: Instant,
 }
 
 /// Follows `capture` until it is over, has no stream any more, or `wanted` says that nobody watches it.
@@ -165,6 +171,8 @@ pub(crate) fn follow(capture: &Capture, wanted: impl Fn() -> bool) {
         pieces: HashMap::new(),
         began: Instant::now(),
         ahead: 0,
+        seen: Places::new(),
+        released: Instant::now(),
     };
     let mut caught_up = false;
     loop {
@@ -180,6 +188,7 @@ pub(crate) fn follow(capture: &Capture, wanted: impl Fn() -> bool) {
             f.ahead += WAIT_MS;
         }
         f.hand_out();
+        f.release();
         if end {
             capture.view().done = true;
         }
@@ -227,6 +236,9 @@ impl Follower<'_> {
 
     fn row(&mut self, row: IndexRow) {
         let (sb, part) = (row.sb, row.part);
+        if !row.is_init && !row.mark {
+            self.seen.insert((sb, part), row.offset + row.len);
+        }
         if row.is_init {
             self.pieces.remove(&sb);
             self.init.remove(&sb);
@@ -257,7 +269,7 @@ impl Follower<'_> {
         let Some(mut piece) = self.pieces.remove(&sb) else {
             return;
         };
-        match piece.look(&self.capture.dir) {
+        match piece.look(self.capture) {
             Ok(Shape::Whole) => self.whole(piece),
             Ok(Shape::Cut) if piece.row.len <= MAX_MESSAGE as u64 => {
                 self.pieces.insert(sb, piece);
@@ -270,13 +282,8 @@ impl Follower<'_> {
     fn whole(&mut self, piece: Piece) {
         let (row, many) = (piece.row, piece.many);
         let sync = piece.moof.is_some_and(|(at, len)| {
-            let moof = read_at(
-                &self.capture.dir,
-                row.sb,
-                row.part,
-                row.offset + at,
-                len.min(MAX_MOOF),
-            );
+            let at = row.offset + at;
+            let moof = self.capture.read(row.sb, row.part, at, len.min(MAX_MOOF));
             let init = self.init_of(row.sb, row.part);
             moof.is_ok_and(|moof| init.is_some_and(|init| starts_with_key(init, &moof)))
         });
@@ -291,7 +298,7 @@ impl Follower<'_> {
     fn init_of(&mut self, sb: u32, part: u32) -> Option<&[u8]> {
         if self.init.get(&sb).is_none_or(|(p, _)| *p != part) {
             let &(offset, len) = self.inits.get(&(sb, part))?;
-            let bytes = read_at(&self.capture.dir, sb, part, offset, len).ok()?;
+            let bytes = self.capture.read(sb, part, offset, len).ok()?;
             self.init.insert(sb, (part, bytes));
         }
         self.init.get(&sb).map(|(_, bytes)| bytes.as_slice())
@@ -305,6 +312,36 @@ impl Follower<'_> {
         }
         let inits: Vec<(u32, &[u8])> = inits.iter().map(|(sb, i)| (*sb, i.as_slice())).collect();
         join(&inits)
+    }
+
+    /// A capture that is only watched: lets go of the media nobody can ask for any more.
+    fn release(&mut self) {
+        let Some(ring) = &self.capture.ring else {
+            return;
+        };
+        if ring.lost.swap(false, Ordering::SeqCst) {
+            let lost = |s: &Segment| !ring.has(s.sb, s.part, s.offset);
+            self.capture.view().window.cut(lost);
+        }
+        if self.released.elapsed() < RELEASE_EVERY {
+            return;
+        }
+        self.released = Instant::now();
+        let mut keeps = Places::new();
+        let mut keep = |sb, part, offset| {
+            let first = keeps.entry((sb, part)).or_insert(offset);
+            *first = offset.min(*first);
+        };
+        for segment in self.capture.view().window.segments() {
+            keep(segment.sb, segment.part, segment.offset);
+        }
+        for segment in self.order.waiting() {
+            keep(segment.sb, segment.part, segment.offset);
+        }
+        for piece in self.pieces.values() {
+            keep(piece.row.sb, piece.row.part, piece.row.offset);
+        }
+        ring.release(&keeps, &self.seen);
     }
 
     /// Moves what is due into the window.

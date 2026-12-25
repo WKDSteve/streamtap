@@ -118,6 +118,21 @@ target/release/streamtap-sink devices [pair | revoke <id>] (--token-stdin | --to
   hook's records); more than 100 close the connection. Before `hello` any bad
   message closes it. Every way a connection ends prints the per-SourceBuffer
   summary. Page strings (URL, MIME) are printed as printable ASCII only.
+- **Only watched:** a `hello` with `"keep": false` begins a session of which nothing is kept. The sink answers
+  `{"t":"hello","keep":false}` before it takes any media; a sink that does not know the word gives no answer, and the
+  client then has to send nothing. Such a session has a folder of its own, `captures/live/<name>-watch/`, and its media
+  lies there in files of at most about 32 MB (one segment more), begun anew every 30 s (every fortieth of the window
+  when that is longer). A file goes as soon as nothing in it is within `--live-minutes` any more, whether somebody
+  watches or not; inits stay to the end. A session holds at most 4 GiB (or `--max-session-gib` when that is less): then
+  the oldest media goes early and the window is shorter. The limits of the disk count what it holds now, not what it
+  took. At the end the folder goes with its last reader, at the latest a minute after the end. The operating system
+  deletes the media also when the sink is killed (Windows: delete on close, elsewhere the files have no name); what is
+  left then, `session.json` with the title and the address and the index, goes at the next start or with
+  `streamtap-sink sweep --out <captures>`, which the app runs after it ended the sink. That clears only
+  folders that lie in `live` themselves, are no links, are named and marked as such a session, hold nothing else and
+  are not locked by a running sink; anything else stays and is named in the output. After a power cut on Windows media
+  can be left until that start too. Deleted means deleted, not overwritten. A page that goes back sends its media
+  again, and it is taken again. The number of sessions of this kind is not limited, that of the connections is.
 - **Live stream:** whoever holds the token can ask for the stream of a running capture (a `control` message, which the
   app sends for a paired program; [`docs/API.md`](../docs/API.md), *Live stream*). A second listener then opens on
   `127.0.0.1` with a port of its own and closes with the last token; no flag binds it to anything else, and phones do

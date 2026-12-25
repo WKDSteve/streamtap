@@ -1,6 +1,7 @@
 //! One capture on disk: its tracks, the admission of segments, and the budgets.
 
 use super::*;
+use crate::ring::{live_dir, Folder, Ring, LIVE_SUFFIX};
 
 /// Media segments remembered for dedupe, per session (all parts and tracks
 /// together): beyond this the session takes no more media.
@@ -26,7 +27,8 @@ pub(crate) const PART_FILE_COST: u64 = 4096;
 )]
 pub(crate) struct TrackState {
     pub(crate) part: u32,
-    pub(crate) file: File,
+    /// The file of its current part; the media of a session that is only watched lies in its `ring`.
+    pub(crate) file: Option<File>,
     pub(crate) offset: u64,
     pub(crate) init_hash: Option<u64>,
     /// The media written into the current part (`saved` holds the other parts'), and whether the untimed
@@ -70,10 +72,16 @@ pub(crate) struct TrackState {
 pub(crate) struct Budget {
     pub(crate) per_session: u64,
     pub(crate) total_max: u64,
+    /// Of a capture that is only watched, only what it still holds.
     pub(crate) total_used: AtomicU64,
 }
 
 impl Budget {
+    /// Takes back `n` bytes that were charged and are gone from the disk.
+    pub(crate) fn give_back(&self, n: u64) {
+        self.total_used.fetch_sub(n, Ordering::Relaxed);
+    }
+
     /// Charges `n` bytes against the total; false (and nothing charged) when
     /// it would exceed the cap.
     pub(crate) fn charge(&self, n: u64) -> bool {
@@ -156,6 +164,18 @@ pub(crate) struct Session {
     pub(crate) seen_limit_logged: bool,
     /// Its place among the captures that can be watched (`stream.rs`); None for a recording that is replayed.
     pub(crate) live: Option<Running>,
+    /// Its media, when it is only watched. Last: the folder can only go when the index is closed.
+    pub(crate) ring: Option<Arc<Ring>>,
+}
+
+/// What `hello` says about a session.
+#[derive(Clone, Copy)]
+pub(crate) struct Opening<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) url: &'a str,
+    pub(crate) title: &'a str,
+    /// How far back it can be watched, when it is only watched; `None`: it is kept.
+    pub(crate) watched: Option<Duration>,
 }
 
 /// A page-controlled string for the terminal: printable ASCII only, at most
@@ -204,7 +224,7 @@ pub(crate) enum Admit {
 }
 
 impl TrackState {
-    pub(crate) fn new(file: File) -> Self {
+    pub(crate) fn new(file: Option<File>) -> Self {
         Self {
             part: 0,
             file,
@@ -262,7 +282,9 @@ impl TrackState {
         let seen = std::mem::take(&mut self.dedupe.seen);
         self.saved.insert(self.part, (self.offset, seen));
         let (offset, seen) = self.saved.remove(&part).unwrap_or_default();
-        self.file = Session::open_part(dir, sb, part)?;
+        if self.file.is_some() {
+            self.file = Some(Session::open_part(dir, sb, part)?);
+        }
         self.part = part;
         self.offset = offset;
         self.dedupe.seen = seen;
@@ -380,6 +402,21 @@ pub(crate) fn replace_session_file_with(
     })
 }
 
+/// Bytes that are charged only for as long as this is there, unless they are kept.
+struct Charged<'a>(&'a Budget, u64);
+
+impl Charged<'_> {
+    fn keep(mut self) {
+        self.1 = 0;
+    }
+}
+
+impl Drop for Charged<'_> {
+    fn drop(&mut self) {
+        self.0.give_back(self.1);
+    }
+}
+
 impl Drop for Session {
     /// Runs when the connection is over, also after a panic or a write error.
     fn drop(&mut self) {
@@ -411,12 +448,16 @@ impl Session {
 
     pub(crate) fn open(
         out: &Path,
-        session_id: &str,
-        url: &str,
-        title: &str,
+        opening: Opening<'_>,
         budget: &Arc<Budget>,
         refusals: &Arc<Refusals>,
     ) -> io::Result<Option<Self>> {
+        let Opening {
+            id: session_id,
+            url,
+            title,
+            watched,
+        } = opening;
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -425,7 +466,7 @@ impl Session {
         // neither.
         let meta = serde_json::json!({
             "url": url, "title": title, "session": session_id, "started": secs,
-            "state": "open", "sink_pid": std::process::id(),
+            "state": "open", "sink_pid": std::process::id(), "keep": watched.is_none(),
         });
         let meta_bytes = serde_json::to_vec_pretty(&meta)?;
         // The directory and session.json count against the budget too; it
@@ -436,16 +477,22 @@ impl Session {
         if open_cost > budget.per_session || !budget.charge(open_cost) {
             return Ok(None);
         }
+        // Charged from here on until the folder is gone, or for good when it stays.
+        let charged = watched.map(|_| Charged(budget, open_cost));
+        let live_dir = watched.map(|_| live_dir(out)).transpose()?;
         let short = sanitize(session_id, 8);
-        let base = format!("{secs}_{}", if short.is_empty() { "anon" } else { &short });
+        let short = if short.is_empty() { "anon" } else { &short };
+        let suffix = if watched.is_some() { LIVE_SUFFIX } else { "" };
+        let base = format!("{secs}_{short}");
+        let out = live_dir.as_deref().unwrap_or(out);
         // A reconnect of the same session within the same second must not
         // append to the previous directory (its offsets would restart at 0).
         let mut n = 0u32;
         let dir = loop {
             let name = if n == 0 {
-                base.clone()
+                format!("{base}{suffix}")
             } else {
-                format!("{base}-{n}")
+                format!("{base}-{n}{suffix}")
             };
             let dir = out.join(name);
             match fs::create_dir(&dir) {
@@ -454,6 +501,15 @@ impl Session {
                 Err(e) => return Err(e),
             }
         };
+        let ring = watched
+            .map(|window| {
+                let folder = Folder::take(&dir)?;
+                if let Some(charged) = charged {
+                    charged.keep();
+                }
+                Ok::<_, io::Error>(Arc::new(Ring::new(folder, budget, open_cost, window)))
+            })
+            .transpose()?;
         // `session.json` first: a reader that finds `index.jsonl` without it
         // takes the capture for a live one that has no title yet (the app's
         // list did, under load). If the index cannot be opened, the file that
@@ -484,6 +540,7 @@ impl Session {
             seen_total: 0,
             seen_limit_logged: false,
             live: None,
+            ring,
         }))
     }
 
@@ -500,6 +557,12 @@ impl Session {
         if self.stopped {
             return false;
         }
+        if let Some(ring) = &self.ring {
+            if !ring.charge(cost) {
+                self.no_room();
+            }
+            return !self.stopped;
+        }
         let session_ok = self.bytes_total.saturating_add(cost) <= self.budget.per_session;
         if session_ok && self.budget.charge(cost) {
             self.bytes_total += cost;
@@ -514,6 +577,15 @@ impl Session {
             self.budget.total_max >> 30
         );
         false
+    }
+
+    /// A session that is only watched has no room, although it let go of all its older media.
+    fn no_room(&mut self) {
+        self.stopped = true;
+        eprintln!(
+            "{}: no room under the limits of the disk; nothing more of this session can be watched",
+            self.dir.display()
+        );
     }
 
     /// Writes one row: payload into the track's current part, a line into
@@ -549,12 +621,23 @@ impl Session {
         // leaves at most a missing line, not half of one.
         let mut line_buf = serde_json::to_vec(&line)?;
         line_buf.push(b'\n');
-        let cost = (payload.len() + line_buf.len()) as u64;
-        if !self.within_budget(cost) {
+        let media = if self.ring.is_some() {
+            0
+        } else {
+            payload.len()
+        };
+        if !self.within_budget((media + line_buf.len()) as u64) {
             return Ok(());
         }
         let track = self.tracks.get_mut(&sb).expect("present");
-        track.file.write_all(payload)?;
+        if let Some(ring) = &self.ring {
+            if !ring.write((sb, track.part), track.offset, payload, as_init)? {
+                self.no_room();
+                return Ok(());
+            }
+        } else if let Some(file) = &mut track.file {
+            file.write_all(payload)?;
+        }
         self.index.write_all(&line_buf)?;
         if let Some(live) = &self.live {
             if h.seq_mode || h.container().is_webm() {
@@ -670,7 +753,10 @@ impl Session {
         if !self.within_budget(PART_FILE_COST) {
             return Ok(false);
         }
-        let file = Self::open_part(&self.dir, sb, 0)?;
+        let file = match self.ring {
+            Some(_) => None,
+            None => Some(Self::open_part(&self.dir, sb, 0)?),
+        };
         let mut track = TrackState::new(file);
         // Refused on an earlier connection: stays refused until a complete,
         // clear init is decided (`flush_init`).
@@ -825,7 +911,6 @@ impl Session {
         {
             return Ok(());
         }
-        let dir = self.dir.clone();
         if !self.ensure_track(h.sb)? {
             return Ok(());
         }
@@ -901,11 +986,23 @@ impl Session {
             return Ok(());
         }
 
-        let seen_room = self.seen_total < MAX_SEEN_PER_SESSION;
+        self.admit(h, payload)
+    }
+
+    /// Writes a media segment, unless it is there already.
+    fn admit(&mut self, h: &SegmentHeader, payload: &[u8]) -> io::Result<()> {
+        // What came before may be gone from the disk, so whoever goes back to it needs it again: nothing is a
+        // duplicate, and nothing has to be remembered.
+        let watched = self.ring.is_some();
+        if watched {
+            let track = self.tracks.get_mut(&h.sb).expect("present");
+            track.dedupe.seen.clear();
+        }
+        let seen_room = watched || self.seen_total < MAX_SEEN_PER_SESSION;
         if !seen_room && !self.seen_limit_logged {
             eprintln!(
                 "{}: {MAX_SEEN_PER_SESSION} media segments in this session; not taking more",
-                dir.display()
+                self.dir.display()
             );
             self.seen_limit_logged = true;
         }
@@ -914,7 +1011,7 @@ impl Session {
             Admit::Skip => Ok(()),
             Admit::Mark { offset } => self.write_mark(h.sb, h, offset, payload.len()),
             Admit::Write { as_init } => {
-                if Dedupe::remembers(h, payload) {
+                if !watched && Dedupe::remembers(h, payload) {
                     self.seen_total += 1;
                 }
                 self.write_row(h.sb, h, payload, as_init)

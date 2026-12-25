@@ -4,6 +4,11 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Without a word about it a capture is kept.
+fn kept() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Header {
@@ -17,6 +22,9 @@ pub enum Header {
         url: String,
         #[serde(default)]
         title: String,
+        /// `false`: only for watching, nothing of it is kept. The sink confirms that before any media may come.
+        #[serde(default = "kept")]
+        keep: bool,
     },
     Segment(SegmentHeader),
     Event {

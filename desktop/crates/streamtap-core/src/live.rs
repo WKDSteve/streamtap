@@ -136,6 +136,12 @@ impl Order {
         }
     }
 
+    /// The segments that still wait: the stream may need them.
+    pub fn waiting(&self) -> impl Iterator<Item = &Segment> {
+        let tracks = self.tracks.values().flat_map(|t| &t.waiting);
+        tracks.chain(&self.aside).map(|w| &w.segment)
+    }
+
     /// Whether the stream plays `ms`; the first one it hears of is the one.
     fn plays(&mut self, ms: Option<u32>) -> bool {
         if !std::mem::replace(&mut self.begun, true) {
@@ -370,8 +376,32 @@ impl Window {
             self.entries.pop_front();
             self.first += 1;
         }
+        self.trim_sections();
+    }
+
+    fn trim_sections(&mut self) {
         let oldest = self.entries.front().map_or(self.count, |e| e.section);
         self.sections.retain(|(section, _)| *section >= oldest);
+    }
+
+    /// How far back from the newest segment it goes (microseconds).
+    pub fn held(&self) -> i64 {
+        let first = self.entries.front().map_or(self.at, |e| e.at);
+        self.at.saturating_sub(first)
+    }
+
+    /// The segments a reader can still ask for.
+    pub fn segments(&self) -> impl Iterator<Item = &Segment> {
+        self.entries.iter().map(|e| &e.segment)
+    }
+
+    /// Media is gone before its time: lets go of everything up to the last segment that is `lost`.
+    pub fn cut(&mut self, lost: impl Fn(&Segment) -> bool) {
+        let newest = self.entries.iter().rposition(|e| lost(&e.segment));
+        let gone = newest.map_or(0, |at| at + 1);
+        self.entries.drain(..gone);
+        self.first += gone as u64;
+        self.trim_sections();
     }
 
     /// Where a reader starts who wants to be `back` microseconds behind the newest media: at a segment every decoder

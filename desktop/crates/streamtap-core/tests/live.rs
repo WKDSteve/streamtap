@@ -368,6 +368,42 @@ fn times_a_page_makes_up_do_no_harm() {
 }
 
 #[test]
+fn media_that_is_gone_takes_what_came_before_with_it() {
+    let mut nexts = vec![section(0)];
+    nexts.extend((0..4).map(|at| Next::Media(seg(PICTURE, at, at + 1))));
+    nexts.push(section(1));
+    nexts.extend((4..8).map(|at| Next::Media(of_part(1, seg(PICTURE, at, at + 1)))));
+    let mut window = window(600, &nexts);
+    assert_eq!((window.held(), window.segments().count()), (7 * S, 8));
+    window.cut(|_| false);
+    assert_eq!(window.segments().count(), 8);
+    // The one in the middle is lost: a reader that came past it would stop there.
+    window.cut(|s| s.start == 2 * S);
+    assert_eq!((window.held(), window.segments().count()), (4 * S, 5));
+    assert_eq!(window.read(2), Read::Behind);
+    assert_eq!(start_at(&window, 3), Some(3));
+    assert!(window.section(1).is_some());
+    window.cut(|s| s.start == 4 * S);
+    assert!(window.section(1).is_none(), "nobody can read it any more");
+    window.cut(|_| true);
+    assert_eq!((window.held(), window.segments().count()), (0, 0));
+    assert_eq!(window.start(0), None);
+    assert_eq!(window.read(8), Read::Wait);
+}
+
+#[test]
+fn the_order_says_what_it_holds_back() {
+    let mut order = playing();
+    order.push(seg(PICTURE, 4, 8), 0);
+    order.push(seg(PICTURE, 8, 12), 0);
+    let held: Vec<i64> = order.waiting().map(|s| s.start / S).collect();
+    assert_eq!(held, [4, 8]);
+    order.push(seg(SOUND, 4, 12), 0);
+    while order.next(0).is_some() {}
+    assert_eq!(order.waiting().count(), 0);
+}
+
+#[test]
 fn a_reader_stays_in_the_newest_section() {
     let old = of_part(0, seg(PICTURE, 100, 104));
     let new = of_part(1, seg(PICTURE, 10, 14));

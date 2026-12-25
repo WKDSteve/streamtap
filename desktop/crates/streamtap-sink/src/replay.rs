@@ -92,7 +92,14 @@ pub(crate) fn replay_from(
                 },
                 None,
             ) => {
-                let Some(s) = Session::open(out, &id, &url, &title, budget, refusals)
+                // Somebody saved it: it is kept.
+                let opening = Opening {
+                    id: &id,
+                    url: &url,
+                    title: &title,
+                    watched: None,
+                };
+                let Some(s) = Session::open(out, opening, budget, refusals)
                     .map_err(|e| SinkError::io("open session", None, e))?
                 else {
                     return Err(SinkError::Usage("--max-total-gib reached".into()));
