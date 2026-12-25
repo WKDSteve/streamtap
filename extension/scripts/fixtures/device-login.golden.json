@@ -1,0 +1,31 @@
+{
+  "copied_from": "https://github.com/WKDSteve/appkit, ui-kit/src/device-login.golden.json at de205c65fd5b4995cb79d018bd0bca5ee9ead91e (branch ohana/device-login-pruefwerte); changed there first",
+  "about": "What a device signs to log in, as fixed examples: the hub (appkit-hub devices.rs), the page (device.ts) and clients in other repositories are tested against them. Changed only together with the number in the first line of the message.",
+  "test_key": {
+    "about": "A MADE-UP KEY FOR TESTS, public by intent: its private half is the byte 07, 32 times. Never pair a device with it.",
+    "jwk": {
+      "kty": "EC",
+      "crv": "P-256",
+      "x": "HhhTL9R1TALzBB2cdc6zO4P_2BrHzk_ogsyxyYvFiW4",
+      "y": "pGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM",
+      "d": "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+    },
+    "public": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3"
+  },
+  "logins": [
+    {
+      "origin": "https://pc.example.ts.net",
+      "device": "00112233445566778899aabbccddeeff",
+      "challenge": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "message": "appkit-device-login/1\nhttps://pc.example.ts.net\n00112233445566778899aabbccddeeff\n0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "signature": "bcfa5f38369f8db814dc190e0107301ed846057315e33b5879c33e81b822895c5c154a640bc47718402fbb43db39b71bb9f640345c726a19ee5031279f39731d"
+    },
+    {
+      "origin": "http://127.0.0.1:17615",
+      "device": "abababababababababababababababab",
+      "challenge": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "message": "appkit-device-login/1\nhttp://127.0.0.1:17615\nabababababababababababababababab\ncdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "signature": "b6740182131fabcb8cc0cdf2f265b1ded8e64741dd9fd258f0240e4ec3f7e7db6136063ff4bd997b85e508443e01054af3066a19d693534271a4f183539467f6"
+    }
+  ]
+}
