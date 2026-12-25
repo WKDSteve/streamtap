@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "hub": "1b3c87eda5139c23c49848a5b40a1bbd",
+  "devices": [
+    {
+      "id": "9236f689c0d6ba823b55f05b79f7a25e",
+      "name": "test phone",
+      "key": "047135fa4fd93a09dce98bbf681b4bfcf50e7c0d6354e62afb0bff2a3429617865ed4c1f02ddb9023ee56a557e515d6a9dc66c11f220960de594334df588776724",
+      "paired": 1798225420,
+      "last_used": 1798225420,
+      "level": "create"
+    }
+  ]
+}
