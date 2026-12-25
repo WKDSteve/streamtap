@@ -3,7 +3,7 @@
 # the newest state with a click, not a release: no version tag, not signed. A release stays a deliberate
 # act (release.yml, rule NREL-07).
 #
-#   streamtap-windows-x86_64.zip   the same content as a release zip (bin\, extension\, install.ps1, ...); its VERSION
+#   streamtap-windows-x86_64.zip   the same content as a release zip (bin\, extension\, README.md, ...); its VERSION
 #                                  says <version>+<short commit>, which the install shows in Settings > Apps
 #   SHA256SUMS                     the checksum of the zip
 #

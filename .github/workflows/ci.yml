@@ -143,8 +143,7 @@ jobs:
           lock: desktop/Cargo.lock
           args: --lock desktop/Cargo.lock
 
-  # The install, uninstall and release scripts against stand-in programs, and PSScriptAnalyzer on them: Windows, the
-  # registry root a throw-away HKCU key the test removes; nothing is built.
+  # The packaging of a release against stand-in programs, and PSScriptAnalyzer on the scripts: Windows, nothing is built.
   scripts:
     needs: plan
     if: ${{ fromJSON(needs.plan.outputs.results).scripts != 'reuse' }}
@@ -157,13 +156,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0 (node24)
         with:
           persist-credentials: false
-      # scripts/install.ps1, build-install.ps1 and uninstall.ps1 against stand-in programs: install folder, Start menu
-      # folder and data folders in a temp folder of the test, the registry root a throw-away HKCU key it removes.
-      - name: Install and uninstall scripts
-        run: pwsh -NoProfile -File scripts/test-install.ps1
       # scripts/package-release.ps1 against stand-in programs (nothing is built): the zip's contents, checksums,
-      # reproducibility, the refusals, then the unpacked zip's install.ps1 into temp places and the uninstall. The
-      # release and rolling workflows run it again on the zip they are about to publish.
+      # reproducibility and the refusals. The install needs the real app: job rust. The release and rolling workflows
+      # run it again, with both, on the zip they are about to publish.
       - name: Release packaging
         run: pwsh -NoProfile -File scripts/test-release.ps1
       - name: PSScriptAnalyzer on the scripts
@@ -201,11 +196,12 @@ jobs:
       - run: node scripts/test-tailnet-live.mjs
       # A recording as the extension saves it on a phone (target "file on the device"), read by the sink of this build.
       - run: node ../extension/scripts/test-file-target.mjs --write "$RUNNER_TEMP/rec.streamtap" && target/debug/streamtap-sink replay "$RUNNER_TEMP/rec.streamtap" --out "$RUNNER_TEMP/replayed"
-      # The entry of Settings > Apps, run as it stands by the app of this build (streamtap-app --uninstall) against a
-      # temp install and a throw-away registry root: scripts/test-release.ps1 with -AppExe.
+      # The app of this build installs a release and removes it again (streamtap-app install, the entry of Settings >
+      # Apps as it stands, --remove-data), also through the scripts of the checkout: into temp places, with a throw-away
+      # registry root the test removes. scripts/test-release.ps1 with -AppExe.
       # `cargo test` builds the test programs, not the app itself.
       - run: cargo build -p streamtap-app --locked
-      - name: The app removes its own install
+      - name: The app installs and removes itself
         shell: pwsh
         run: pwsh -NoProfile -File ../scripts/test-release.ps1 -AppExe target/debug/streamtap-app.exe
 

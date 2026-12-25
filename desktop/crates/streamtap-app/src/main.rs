@@ -17,6 +17,7 @@ mod container;
 mod hub;
 mod install;
 mod jobs;
+mod old_script;
 mod pairings;
 mod paths;
 mod phones;

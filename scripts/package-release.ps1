@@ -4,13 +4,11 @@ Pack the release zip of streamtap from prebuilt programs: streamtap-<version>-x8
 
 .DESCRIPTION
 Nothing is built here unless -Build asks for it (scripts\build.ps1). The zip holds exactly what
-scripts\install.ps1 installs, in the layout it installs it:
+"bin\streamtap-app.exe install" installs, in the layout it installs it, and no script:
 
   bin\streamtap-app.exe, streamtap-sink.exe, streamtap-host.exe
   extension\   the files Chrome needs (manifest.json, popup\, src\, icons\), no tests, no README, no keys
-  install.ps1  installs this zip's content for the current user
-  uninstall-entry.ps1 (the Settings > Apps entry install.ps1 writes; appkit's release kit),
-  uninstall.ps1, LICENSE, README.md (how to install), VERSION
+  LICENSE, README.md (how to install), VERSION
 
 The zip is reproducible: entries are sorted, use forward slashes and a fixed timestamp, so the
 same programs give the same bytes (and the same checksum) when packed by the same PowerShell/.NET
@@ -23,12 +21,13 @@ It packs the programs that are in -BuildDir: it refuses while one of them runs f
 about one older than the last commit, but it builds nothing. Build first (-Build, or
 scripts\build.ps1); the release workflow builds from a clean checkout first.
 
-The release is a zip plus scripts, not a setup.exe: an unsigned setup would be stopped by
-SmartScreen exactly like the programs, and the scripts already do the per-user install
-(Start menu entry, Settings > Apps entry, no administrator rights).
+The release is a zip whose program installs itself, not a setup.exe: an unsigned setup would be
+stopped by SmartScreen exactly like the programs, and the program already does the per-user install
+(Start menu entry, Settings > Apps entry, no administrator rights). A script in it would need the
+execution policy turned off, which an endpoint protection reads as an attack.
 
-build-install.ps1 uses -StageDir and -NoZip: it stages the same folder from a fresh build and hands
-it to install.ps1, so the checkout install and the zip install are one code path.
+build-install.ps1 uses -StageDir and -NoZip: it stages the same folder from a fresh build and starts
+the install of the program in it, so the checkout install and the zip install are one code path.
 
 .PARAMETER BuildDir
 The folder with streamtap-app.exe, streamtap-sink.exe and streamtap-host.exe (default
@@ -277,12 +276,9 @@ try {
         }
     }
 
-    Copy-Into (Join-Path $PSScriptRoot 'install.ps1') 'install.ps1'
-    Copy-Into (Join-Path $PSScriptRoot 'uninstall.ps1') 'uninstall.ps1'
-    Copy-Into (Join-Path $PSScriptRoot 'uninstall-entry.ps1') 'uninstall-entry.ps1'
     Copy-Into (Join-Path $root 'LICENSE') 'LICENSE'
     Copy-Into (Join-Path $PSScriptRoot 'release-readme.md') 'README.md'
-    # LF and no BOM: it is read by install.ps1 and by people.
+    # LF and no BOM: it is read by the install and by people.
     [IO.File]::WriteAllText((Join-Path $stage 'VERSION'), "$label`n", (New-Object Text.UTF8Encoding($false)))
 
     if ($NoZip) {
