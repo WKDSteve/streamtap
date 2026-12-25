@@ -13,6 +13,7 @@
     "allow-stop-sink",
     "allow-mux-capture",
     "allow-open-result",
+    "allow-open-in-takt",
     "allow-open-folder",
     "allow-delete-capture",
     "allow-browser-register",

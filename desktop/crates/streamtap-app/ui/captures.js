@@ -118,6 +118,16 @@ const watchedCard = (c) => {
   );
 };
 
+// takt is asked for when it is wanted: it may have been installed since. The app names what is missing with a key.
+const openInTakt = async (id) => {
+  try {
+    await invoke("open_in_takt", { id });
+  } catch (e) {
+    const key = `takt.${e}`;
+    throw key in I18N.tables.en ? t(key) : e;
+  }
+};
+
 const card = (c, job, detailsOpen) => {
   if (!c.kept) return watchedCard(c);
   const title = c.title || t("untitledPage");
@@ -139,6 +149,7 @@ const card = (c, job, detailsOpen) => {
     btn(muxRunning ? t("muxing") : c.muxed ? t("muxAgain") : t("mux"), "mux", () => run(t("mux"), () => invoke("mux_capture", { id: c.id })),
       { disabled: muxRunning || c.live || !c.segments, title: c.live ? t("waitUntilDone") : !c.segments ? t("nothingToMux") : "" }),
     btn(t("openResult"), "open", () => run(t("openResult"), () => invoke("open_result", { id: c.id })), { disabled: !c.muxed }),
+    btn(t("openInTakt"), "takt", () => run(t("openInTakt"), () => openInTakt(c.id)), { disabled: !c.muxed }),
     btn(t("openFolder"), "folder", () => run(t("openFolder"), () => invoke("open_folder", { id: c.id }))),
     btn(t("delete"), "delete", () => askDelete(c), { class: "danger", disabled: muxRunning || c.live }),
   );

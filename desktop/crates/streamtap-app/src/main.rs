@@ -24,6 +24,7 @@ mod phones;
 mod registration;
 mod secret;
 mod sink;
+mod takt;
 #[cfg(windows)]
 mod uninstall;
 
@@ -588,6 +589,15 @@ async fn open_result(
     sink::open_path(&file, on_main_thread(&app))
 }
 
+/// The error is a key the page has words for (`takt.<key>`), except where the capture itself is the reason.
+#[tauri::command]
+async fn open_in_takt(state: State<'_, AppState>, id: String) -> CmdResult<()> {
+    let dir = paths::resolve_capture(&state.lock().settings.captures_dir, &id)?;
+    let (file, _) =
+        paths::result_file(&dir).ok_or("this capture has no result yet; mux it first")?;
+    takt::open(&file)
+}
+
 #[tauri::command]
 async fn open_folder(
     app: tauri::AppHandle,
@@ -888,6 +898,7 @@ fn main() -> ExitCode {
             stop_sink,
             mux_capture,
             open_result,
+            open_in_takt,
             open_folder,
             delete_capture,
             browser_register,

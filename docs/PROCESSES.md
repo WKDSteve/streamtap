@@ -29,6 +29,7 @@ processes"):
 | `ffprobe …` | the sink | the streams and start time of a captured file; after a change of quality also of each piece of it | the call, with a time limit | child of the sink |
 | `ffmpeg …` (mux) | the sink | joins the captured tracks | the call, with the time limit of the mux | child of the sink |
 | the program of a file, the file manager | the window | **Open** a capture, **Show in folder** | yours | the system: Windows asks the shell (`ShellExecuteExW`, `SHOpenFolderAndSelectItems`), no `explorer.exe`; `open`/`xdg-open` elsewhere |
+| `takt-player.exe -- <capture>/out.mp4` | the window | **Open in takt**: the finished recording in takt, only from `%LOCALAPPDATA%\takt\bin` and only with `libmpv-2.dll` next to it | yours: it stays when the window closes | `takt.rs` through `sink::command`: an argv, no shell, not in the window's job |
 | `streamtap-host` | **the browser**, not streamtap | the native messaging host of the extension | as long as the browser keeps the port open | started by the browser from its registration; it starts nothing |
 | `msedgewebview2.exe` (several) | the WebView2 runtime | draws the window | as long as the window (another window of streamtap may share them) | not started by the app's code |
 | `conhost.exe` | Windows | every console program (`streamtap-sink`, `ffmpeg`, `ffprobe`) gets a console host, also without a window | as long as its console program | comes with each child; no window |

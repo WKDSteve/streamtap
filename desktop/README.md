@@ -735,7 +735,9 @@ What it does:
   appended since the last poll).
 - **Per capture:** Mux (runs `streamtap-sink mux <dir>`, shows running, ok or
   failed with the exit code's meaning (0..6, as in the Mux section) and the last
-  4 KiB of stderr), Open result, Open folder, Delete (asks first).
+  4 KiB of stderr), Open result (the default player), Open in takt (says what is
+  missing when takt is not installed or cannot play files; streamtap installs
+  nothing), Open folder, Delete (asks first).
 - **Empty and error states** say what to do: sink stopped, waiting for the
   extension (copy the token, set it in the popup), sink missing, ffmpeg
   missing, sink crashed (often the port is taken), captures folder unreadable.
@@ -745,7 +747,7 @@ What it does:
 
 Security:
 
-- The webview may call the app's own sixteen commands and nothing else
+- The webview may call the app's own twenty-two commands and nothing else
   (`build.rs` + `capabilities/main.json`; no fs, shell or opener plugin). CSP is
   `default-src 'none'` with scripts, styles and images from the app only and
   IPC as the one connection; the UI sets every disk or page string with
@@ -763,8 +765,9 @@ Security:
   Windows: the app asks the shell in its own process, on the window's main
   thread, which has COM and a message loop (`ShellExecuteExW`, a folder through
   `SHOpenFolderAndSelectItems`); on macOS and Linux `open` /
-  `xdg-open` gets the path as one argument. The sink binds 127.0.0.1 only (its
-  own rule).
+  `xdg-open` gets the path as one argument. Open in takt starts `takt-player.exe` from
+  takt's own install folder with the file as one argument. The sink binds
+  127.0.0.1 only (its own rule).
 - The token is random per install (std `RandomState`, seeded by the OS, mixed
   with time and pid) and is never logged (sink output is scrubbed of it). The
   app starts the sink as `serve --token-stdin --port <p> --out <dir>`, writes

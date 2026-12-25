@@ -504,6 +504,40 @@ for (const [language, words] of [
   check(app.byId("src-form").hidden === true && app.byId("src-hint").textContent === en.srcNone, "without a connected browser there is only a hint");
 }
 
+// "Open in takt" stands beside "Open result": only with a result, for exactly this capture, and the page says what is
+// missing in its own words. Another reason is shown as it came.
+{
+  const all = (node) => [node, ...(node?.children ?? []).flatMap(all)];
+  const capture = (id, muxed) => ({ id, title: id, url: "https://h/", host: "h", started: 1766450000, duration_ms: 5000, bytes: 9e9, segments: 5, inits: 1, bad_lines: 0, source_buffers: [], live: false, kept: true, drm: false, muxed, result_bytes: 1 });
+  const snap = structuredClone(SNAPSHOT);
+  snap.captures = [capture("1_done", true), capture("2_raw", false)];
+  const opened = [];
+  let answer = null;
+  const app = loadApp({
+    get_settings: () => SETTINGS,
+    snapshot: () => snap,
+    phone_devices: () => [],
+    open_in_takt: (args) => {
+      opened.push(args);
+      if (answer) throw answer;
+    },
+  });
+  await settle();
+  const button = (id) => all(app.byId("list")).find((n) => n.attrs?.["data-fid"] === `${id}:takt`);
+  check(button("1_done").textContent === en.openInTakt && !("disabled" in button("1_done").attrs), "takt: offered for a capture with a result");
+  check("disabled" in button("2_raw").attrs, "takt: a capture without a result cannot be opened");
+  button("1_done").fire("click");
+  await settle();
+  check(JSON.stringify(opened) === '[{"id":"1_done"}]', `takt: exactly this capture is opened (${JSON.stringify(opened)})`);
+  check(!app.byId("toast").textContent, "takt: nothing is said when it opened");
+  for (const [said, words] of [["no-takt", en["takt.no-takt"]], ["no-library", en["takt.no-library"]], ["not-started", en["takt.not-started"]], ["capture not found", "capture not found"]]) {
+    answer = said;
+    button("1_done").fire("click");
+    await settle();
+    check(app.byId("toast").textContent === `${en.openInTakt}: ${words}`, `takt: ${said} is said (${app.byId("toast").textContent})`);
+  }
+}
+
 // Only watching: offered where the extension can do it, shown for as long as it runs, and never with what a kept
 // capture offers. Without the promise of the sink the page says that nothing is sent.
 {
@@ -554,7 +588,7 @@ for (const [language, words] of [
   const text = allText(watched);
   check(asked === 1 && text.includes("3.00 GiB") && text.includes("9:00") && !text.includes("8.38"), `the card says what is on the disk now (${text})`);
   check(text.includes(en.badgeWatched) && text.includes(en.watchedNote), "and that nothing is kept");
-  check(!all(watched).some((n) => n.attrs?.["data-fid"]) && all(kept).filter((n) => n.attrs?.["data-fid"]).length === 4, "it has no buttons, a kept one has all of them");
+  check(!all(watched).some((n) => n.attrs?.["data-fid"]) && all(kept).filter((n) => n.attrs?.["data-fid"]).length === 5, "it has no buttons, a kept one has all of them");
   broken = true;
   await app.page("refresh()");
   check(app.byId("list").children.length === 2 && !allText(app.byId("list").children[0]).includes("GiB"), "a sink that does not answer only leaves the numbers out");

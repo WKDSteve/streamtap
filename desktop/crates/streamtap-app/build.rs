@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "stop_sink",
     "mux_capture",
     "open_result",
+    "open_in_takt",
     "open_folder",
     "delete_capture",
     "browser_register",
