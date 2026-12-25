@@ -74,6 +74,7 @@ local node_tests = {
   "extension/scripts/test-timers.mjs",
   "desktop/scripts/test-check-recording.mjs",
   "extension/scripts/test-tailnet.mjs",
+  "extension/scripts/test-watch.mjs",
   "extension/scripts/test-popup.mjs",
   "desktop/scripts/test-sink-link.mjs",
   "desktop/scripts/test-app-ui.mjs",
