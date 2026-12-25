@@ -773,9 +773,8 @@ impl Shared {
             let lent = self.lent().clone();
             let runs = self.sink_runs();
             let list = self.captures();
-            // One that is only watched is in no list any more when it is over.
             let known = |id: &str| list.captures.iter().find(|c| c.id == id).map(|c| c.live);
-            let over = |id: &str| list.failed.is_none() && known(id) != Some(true);
+            let over = |id: &str| is_over(list.failed.is_none(), known(id));
             for (id, of) in lent {
                 if !runs || over(&id) {
                     self.lent().remove(&id);
@@ -1031,6 +1030,12 @@ impl News {
         });
         events
     }
+}
+
+/// Whether a capture is over, by what the list says of it (`live`; `None`: it is not there). One that is only watched is
+/// in no list any more then. A list that could not be read says nothing.
+fn is_over(read: bool, live: Option<bool>) -> bool {
+    read && live != Some(true)
 }
 
 #[cfg(test)]
@@ -1545,8 +1550,17 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn what_is_in_no_list_any_more_is_over() {
+        assert!(is_over(true, None), "only watched, and gone");
+        assert!(is_over(true, Some(false)));
+        assert!(!is_over(true, Some(true)));
+        assert!(!is_over(false, None), "the list was not read");
+    }
+
     /// The whole way of a page that is only watched: a program sees it run and end, and nothing of it stays.
     #[test]
+    #[allow(clippy::too_many_lines, reason = "one story, told in order")]
     fn end_to_end_what_is_only_watched_runs_and_leaves_nothing() {
         let (st, dir, _server, at) = api("api-watched");
         let program = paired(&st, &at, true).unwrap();
@@ -1614,10 +1628,51 @@ mod tests {
         assert_eq!(got["code"], "not-found");
 
         // The user stops the sink in the middle: it is killed, and cannot clear away what it wrote.
-        let _ws = watch("two");
-        wait_for("the second one", || (left() == 1).then_some(()));
+        let started = |c: &mut Client| {
+            let e = c.event().unwrap();
+            assert_eq!(e["event"], "capture-started", "{e}");
+            e["capture"]["capture"].clone()
+        };
+        let ended = |c: &mut Client, id: &Value| {
+            let e = c.event().unwrap();
+            assert_eq!(
+                (&e["event"], &e["capture"]["capture"]),
+                (&json!("capture-ended"), id)
+            );
+        };
+        let ws = watch("two");
+        let id = started(&mut c);
         st.lock().stop_sink();
         assert_eq!(left(), 0);
+        ended(&mut c, &id);
+        drop(ws);
+
+        // The sink is killed by somebody else: the app clears away as soon as it sees that.
+        crate::launch_sink_locked(&st, &mut st.lock(), &built_sink()).unwrap();
+        let ws = watch("three");
+        let id = started(&mut c);
+        st.lock().sink.as_mut().unwrap().child.kill().unwrap();
+        wait_for("the end of the sink", || {
+            let mut g = st.lock();
+            g.refresh_sink();
+            g.crashed.is_some().then_some(())
+        });
+        assert_eq!(left(), 0);
+        ended(&mut c, &id);
+        drop(ws);
+
+        // Another folder is chosen: what runs in the old one did not end.
+        crate::launch_sink_locked(&st, &mut st.lock(), &built_sink()).unwrap();
+        let _ws = watch("four");
+        started(&mut c);
+        let other = dir.join("captures-b");
+        fs::create_dir_all(&other).unwrap();
+        st.lock().settings.captures_dir = other.clone();
+        std::thread::sleep(TICK * 2 + LIST_AGE);
+        let aside = dir.join("written");
+        write_capture(&aside, "1700000005_new", 1, "ended", &line(0, 0, false));
+        fs::rename(aside.join("1700000005_new"), other.join("1700000005_new")).unwrap();
+        assert_eq!(started(&mut c), "1700000005_new");
         st.shutdown();
         fs::remove_dir_all(&dir).unwrap();
     }
