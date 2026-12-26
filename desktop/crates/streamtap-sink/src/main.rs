@@ -119,6 +119,15 @@ const DEFAULT_ORIGIN: &str = "chrome-extension://oggpddakdbffbjhkjmcakidgmhpgaki
 // CLI
 // ---------------------------------------------------------------------------
 
+/// Every command and every switch the sink reads (`tests.rs` holds it to the source).
+fn usage() -> String {
+    format!(
+        "usage:\n  streamtap-sink serve (--token-stdin | --token <token>) [--port {DEFAULT_PORT}] [--out captures] [--allow-origin {DEFAULT_ORIGIN}] [--hello-timeout-secs {DEFAULT_HELLO_TIMEOUT_SECS}] [--idle-timeout-secs {DEFAULT_IDLE_TIMEOUT_SECS}] [--max-connections {DEFAULT_MAX_CONNECTIONS}] [--live-minutes {DEFAULT_LIVE_MINUTES}] [--max-session-gib {DEFAULT_MAX_SESSION_GIB}] [--max-total-gib {DEFAULT_MAX_TOTAL_GIB}] [--tailnet <pc.example.ts.net> [--devices <devices.json>] [--tailnet-session-hours {DEFAULT_TAILNET_SESSION_HOURS}]]\n  streamtap-sink devices [pair | revoke <id>] (--token-stdin | --token <token>) [--port {DEFAULT_PORT}] [--allow-origin {DEFAULT_ORIGIN}] [--json]\n  streamtap-sink mux <capture-dir> [--out <file.mp4>] [--timeout-secs {DEFAULT_MUX_TIMEOUT_SECS}] [--verbose]
+  streamtap-sink replay <recording.streamtap> [--out captures]
+  streamtap-sink sweep [--out captures]"
+    )
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (cmd, result) = match args.first().map(String::as_str) {
@@ -127,14 +136,7 @@ fn main() {
         Some("replay") => ("replay", run_replay(&args[1..])),
         Some("devices") => ("devices", run_devices(&args[1..])),
         Some("sweep") => ("sweep", ring::run_sweep(&args[1..])),
-        _ => (
-            "streamtap-sink",
-            Err(SinkError::Usage(format!(
-                "usage:\n  streamtap-sink serve (--token-stdin | --token <token>) [--port {DEFAULT_PORT}] [--out captures] [--allow-origin {DEFAULT_ORIGIN}] [--hello-timeout-secs {DEFAULT_HELLO_TIMEOUT_SECS}] [--idle-timeout-secs {DEFAULT_IDLE_TIMEOUT_SECS}] [--max-connections {DEFAULT_MAX_CONNECTIONS}] [--live-minutes {DEFAULT_LIVE_MINUTES}] [--tailnet <pc.example.ts.net> [--devices <devices.json>] [--tailnet-session-hours {DEFAULT_TAILNET_SESSION_HOURS}]]\n  streamtap-sink devices [pair | revoke <id>] (--token-stdin | --token <token>) [--port {DEFAULT_PORT}]\n  streamtap-sink mux <capture-dir> [--out <file.mp4>] [--timeout-secs {DEFAULT_MUX_TIMEOUT_SECS}] [--verbose]
-  streamtap-sink replay <recording.streamtap> [--out captures]
-  streamtap-sink sweep [--out captures]"
-            ))),
-        ),
+        _ => ("streamtap-sink", Err(SinkError::Usage(usage()))),
     };
     let code = match result {
         Ok(()) => 0,

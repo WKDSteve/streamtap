@@ -3092,3 +3092,37 @@ fn a_player_reads_the_live_stream_of_two_buffers() {
         );
     }
 }
+
+/// The switches a source reads: every string literal that is a switch and nothing else.
+fn switches(source: &str) -> std::collections::BTreeSet<&str> {
+    source
+        .split('"')
+        .filter(|s| {
+            s.strip_prefix("--").is_some_and(|name| {
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn the_usage_names_every_switch_the_sink_reads() {
+    let usage = usage();
+    let (serve, devices) = usage.split_once("streamtap-sink devices").unwrap();
+    let (devices, rest) = devices.split_once("streamtap-sink mux").unwrap();
+    for (source, part, some) in [
+        (include_str!("serve.rs"), serve, "--max-total-gib"),
+        (include_str!("tailnet.rs"), devices, "--json"),
+        (include_str!("mux.rs"), rest, "--timeout-secs"),
+        (include_str!("replay.rs"), rest, "--out"),
+        (include_str!("ring.rs"), rest, "--out"),
+    ] {
+        let read = switches(source);
+        assert!(read.contains(some), "the search finds nothing: {read:?}");
+        for switch in read {
+            let named =
+                part.contains(&format!("{switch} ")) || part.contains(&format!("{switch}]"));
+            assert!(named, "{switch} is not in: {part}");
+        }
+    }
+}
