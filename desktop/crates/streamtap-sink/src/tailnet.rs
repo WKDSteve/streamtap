@@ -651,7 +651,7 @@ fn print_json(op: &str, device: &str, mut answer: serde_json::Value) -> Result<(
 pub(crate) fn run_devices(args: &[String]) -> Result<(), SinkError> {
     let usage = || {
         SinkError::Usage(
-            "usage:\n  streamtap-sink devices (--token-stdin | --token <token>) [--port <port>]            the paired phones\n  streamtap-sink devices pair (--token-stdin | --token <token>) [--port <port>]       a one-time pairing link\n  streamtap-sink devices revoke <id> (--token-stdin | --token <token>) [--port <port>]\n  --json prints the sink's answer as one line of JSON (a pairing with its link and the modules of its QR code)"
+            "usage:\n  streamtap-sink devices (--token-stdin | --token <token>) [--port <port>]            the paired phones\n  streamtap-sink devices pair (--token-stdin | --token <token>) [--port <port>]       a one-time pairing link\n  streamtap-sink devices revoke <id> (--token-stdin | --token <token>) [--port <port>]\n  --allow-origin <origin> is the origin the sink was started with, when it is not the default\n  --json prints the sink's answer as one line of JSON (a pairing with its link and the modules of its QR code)"
                 .into(),
         )
     };
