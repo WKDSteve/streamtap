@@ -532,7 +532,7 @@ the binary embeds), `sink` (`streamtap-sink` beside the app, not started) and `w
 `1` when one does not, `2` with other arguments. `testing check-start` of testing.nvim asks it this way for the
 apps of `.testing.lua`, with their env; a green line proves no render, the sheets start the real window.
 
-## Hardening: done and deferred
+## Hardening
 
 Done: loopback bind, exact origin check in the handshake, token before any
 write, hard size limits, bounded tracks and bad messages, atomic
@@ -540,12 +540,11 @@ write, hard size limits, bounded tracks and bad messages, atomic
 shell for the ffmpeg child, child-process frame for ffmpeg/ffprobe (deadline,
 empty environment, byte limits, exit status and stderr checked), error enum
 with one exit code per class, a missing ffprobe is reported, LICENSE.
-Not yet (spike): `deny.toml` / `cargo audit` in CI, Windows CI runner, security
-tests as raw TCP bytes against the running server,
-read and handshake timeouts, the core/sink/testkit split, the Tauri
-shell and UI. (The token on the command line is gone for the app: it uses
-`--token-stdin`; `--token` stays for manual runs, see above.) The security tests, CI and the split come first, before new
-features.
+Since the spike also: handshake and idle timeouts, security tests as raw TCP bytes
+against the running server (`crates/streamtap-sink/tests/raw_tcp.rs`), `cargo audit` and `cargo deny` in CI,
+CI on Windows runners, the split into core, sink and testkit, and the Tauri app (below).
+(The token on the command line is gone for the app: it uses
+`--token-stdin`; `--token` stays for manual runs, see above.)
 
 # desktop: streamtap-app
 
