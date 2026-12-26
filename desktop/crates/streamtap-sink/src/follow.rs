@@ -21,6 +21,9 @@ pub(crate) struct View {
     /// The init of every section the window still holds; `None` when its tracks do not go into one.
     sections: VecDeque<(u64, Option<Arc<Joined>>)>,
     count: u64,
+    /// The index was read to its end once and all of it is in the window. Before that the newest segment in the window
+    /// is not the newest of the capture, and who began there would be far behind.
+    caught_up: bool,
     /// The capture is over and all of it was read.
     pub(crate) done: bool,
 }
@@ -31,12 +34,17 @@ impl View {
             window: Window::new(window),
             sections: VecDeque::new(),
             count: 0,
+            caught_up: false,
             done: false,
         }
     }
 
-    /// Where a reader begins: the number of the entry, its section and the init of that.
+    /// Where a reader begins: the number of the entry, its section and the init of that. `None` also while the capture
+    /// is still read in.
     pub(crate) fn start(&self, back: i64) -> Option<(u64, u64, Option<Arc<Joined>>)> {
+        if !self.caught_up {
+            return None;
+        }
         let at = self.window.start(back)?;
         let streamtap_core::live::Read::Entry(entry) = self.window.read(at) else {
             return None;
@@ -189,6 +197,9 @@ pub(crate) fn follow(capture: &Capture, wanted: impl Fn() -> bool) {
         }
         f.hand_out();
         f.release();
+        if more.is_ok() {
+            capture.view().caught_up = true;
+        }
         if end {
             capture.view().done = true;
         }
@@ -387,5 +398,27 @@ mod tests {
         let end = |many| place(&row(Some(500)), true, many).expect("a segment").end;
         assert_eq!(end(false), Some(4_500_000));
         assert_eq!(end(true), None);
+    }
+
+    /// The follower hands the capture out piece by piece, and a reader can come between two of them.
+    #[test]
+    fn nobody_begins_before_the_capture_is_read_in() {
+        let mut view = View::new(60_000_000);
+        view.window.add(&Next::Section(vec![(0, 0)]));
+        view.count = 1;
+        view.sections.push_back((1, None));
+        for second in 0..3 {
+            let row = IndexRow {
+                timescale: Some(1000),
+                dur: Some(1000),
+                ..streamtap_testkit::row(0, 90, false, Some(second * 1000), None)
+            };
+            let segment = place(&row, true, false).expect("a segment");
+            view.window.add(&Next::Media(segment));
+        }
+        assert!(view.start(0).is_none(), "more is to come");
+        view.caught_up = true;
+        let (at, section, _) = view.start(0).expect("a place");
+        assert_eq!((at, section), (2, 1), "the newest");
     }
 }
